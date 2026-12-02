@@ -1,32 +1,31 @@
-# React + TypeScript + Vite
+# Secure Code Analyzer
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A frontend-only cybersecurity dashboard built with React, TypeScript, and Vite. It demonstrates scan workflows, vulnerability review, analytics, local preferences, and printable reports without a backend or external API.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Demo workflows
+
+- **Overview:** review sample scan totals, severity counts, scores, charts, and recent activity.
+- **New Scan:** add supported source files (up to 10 MB each) or edit a sample snippet, then run a simulated scan.
+- **Results and Vulnerabilities:** filter findings, inspect code examples, update remediation status, and copy snippets.
+- **History:** search, filter, sort, paginate, open, and delete browser-stored demo scans.
+- **Analytics:** change the date window to explore scan and finding trends.
+- **Reports:** preview a scan report, download a PDF, or print/save the preview as PDF.
+- **Settings:** manage the demo profile, theme, language, and notification preferences.
+- **Help:** read workflow guides and frequently asked questions.
+
+Scans and findings are **simulated examples**, not actual security analysis. Uploaded files are processed only in the browser and are not sent to a server. Demo scans and preferences are stored in browser `localStorage`; clearing site data removes them.
+
+## Checks
+
+```sh
+npm run lint
+npx tsc --noEmit
+npm run build
+```
