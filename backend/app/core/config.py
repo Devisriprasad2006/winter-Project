@@ -23,8 +23,10 @@ class Settings(BaseModel):
     max_upload_size: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     scan_timeout: int = Field(default=120, ge=10, le=600)
     llm_provider: Literal["none", "ollama", "hosted"] = "none"
-    ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen2.5-coder:7b"
+    ollama_base_url: str = "https://ollama.com/v1"
+    ollama_model: str = "deepseek-v4.1-flash"
+    ollama_api_key: str | None = None
+    ollama_timeout_seconds: int = Field(default=30, ge=5, le=180)
 
     @field_validator("jwt_secret_key")
     @classmethod
@@ -100,6 +102,8 @@ def get_settings() -> Settings:
         max_upload_size=int(os.getenv("MAX_UPLOAD_SIZE", str(10 * 1024 * 1024))),
         scan_timeout=int(os.getenv("SCAN_TIMEOUT", "120")),
         llm_provider=os.getenv("LLM_PROVIDER", "none").lower(),
-        ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
-        ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b"),
+        ollama_base_url=os.getenv("OLLAMA_BASE_URL", "https://ollama.com/v1"),
+        ollama_model=os.getenv("OLLAMA_MODEL", "deepseek-v4.1-flash"),
+        ollama_api_key=os.getenv("OLLAMA_API_KEY") or None,
+        ollama_timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "30")),
     )

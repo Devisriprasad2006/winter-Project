@@ -48,7 +48,25 @@ def dashboard(db: Session = Depends(get_db), current_user: User = Depends(get_cu
             "informational": severity_counts["informational"],
         },
         "language_distribution": dict(language_counts),
-        "recent_scans": [scan.id for scan in scans[:5]],
+        "completed_scans": len(completed),
+        "recent_scans": [
+            {
+                "id": scan.id,
+                "filename": scan.filename,
+                "programming_language": scan.programming_language,
+                "status": scan.status,
+                "risk_score": scan.risk_score,
+                "created_at": scan.created_at.isoformat(),
+            }
+            for scan in scans[:5]
+        ],
         "scan_activity": [{"date": date, "scans": count} for date, count in activity.items()],
+        "risk_score_trends": [
+            {
+                "date": scan.created_at.date().isoformat(),
+                "risk_score": scan.risk_score,
+            }
+            for scan in reversed(completed)
+        ],
         "average_risk_score": average_score,
     }

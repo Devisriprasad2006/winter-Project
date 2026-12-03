@@ -21,7 +21,10 @@ if (storedToken) setAccessToken(storedToken)
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) setAccessToken(null)
+    if (error.response?.status === 401) {
+      setAccessToken(null)
+      window.dispatchEvent(new Event('auth:expired'))
+    }
     return Promise.reject(error)
   },
 )
@@ -42,11 +45,16 @@ export async function me() {
   return response.data
 }
 
-export async function startScan(language: string, code: string, file?: File) {
+export async function updateProfile(name: string) {
+  const response = await api.patch('/api/v1/auth/me', { name })
+  return response.data
+}
+
+export async function startScan(language: string, code: string, files: File[] = []) {
   const form = new FormData()
   form.set('language', language)
   form.set('code', code)
-  if (file) form.set('file', file)
+  files.forEach((file) => form.append('files', file))
   const response = await api.post('/api/v1/scans', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
@@ -70,6 +78,64 @@ export async function getDashboard() {
 
 export async function getHistory() {
   const response = await api.get('/api/v1/history')
+  return response.data
+}
+
+export async function getVulnerability(vulnerabilityId: string) {
+  const response = await api.get(`/api/v1/vulnerabilities/${encodeURIComponent(vulnerabilityId)}`)
+  return response.data
+}
+
+export async function updateVulnerabilityStatus(vulnerabilityId: string, status: string) {
+  const response = await api.patch(
+    `/api/v1/vulnerabilities/${encodeURIComponent(vulnerabilityId)}`,
+    { status },
+  )
+  return response.data
+}
+
+export async function getReportPreview(scanId: string) {
+  const response = await api.get(`/api/v1/reports/${encodeURIComponent(scanId)}`)
+  return response.data
+}
+
+export async function downloadReport(scanId: string) {
+  const response = await api.get(
+    `/api/v1/reports/${encodeURIComponent(scanId)}/download`,
+    { responseType: 'blob' },
+  )
+  return response.data as Blob
+}
+
+export async function getAllVulnerabilities() {
+  const response = await api.get('/api/v1/vulnerabilities')
+  return response.data
+}
+
+export async function getAIStatus() {
+  const response = await api.get('/api/v1/ai/status')
+  return response.data
+}
+
+export async function explainFindingAI(vulnerabilityId: string) {
+  const response = await api.post(
+    `/api/v1/ai/findings/${encodeURIComponent(vulnerabilityId)}/explain`,
+  )
+  return response.data
+}
+
+export async function reviewCodeAI(scanId: string, language: string, source: string) {
+  const response = await api.post(
+    `/api/v1/ai/scans/${encodeURIComponent(scanId)}/review`,
+    { language: language.toLowerCase(), source },
+  )
+  return response.data
+}
+
+export async function summarizeScanAI(scanId: string) {
+  const response = await api.post(
+    `/api/v1/ai/scans/${encodeURIComponent(scanId)}/summary`,
+  )
   return response.data
 }
 

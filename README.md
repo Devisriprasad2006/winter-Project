@@ -64,6 +64,8 @@ Copy `.env.example` to `.env`. Important variables:
 - `LLM_PROVIDER`: `none` or `ollama`
 - `OLLAMA_BASE_URL`
 - `OLLAMA_MODEL`
+- `OLLAMA_API_KEY`: server-side Ollama Cloud API key; never put it in `VITE_*` variables
+- `OLLAMA_TIMEOUT_SECONDS`
 - `VITE_API_BASE_URL`: frontend backend URL
 
 In production, set `APP_ENV=production`, a real PostgreSQL URL, a strong JWT secret, and explicit frontend origins. API documentation is disabled in production.
@@ -84,6 +86,12 @@ In production, set `APP_ENV=production`, a real PostgreSQL URL, a strong JWT sec
 - `GET /api/v1/dashboard`
 - `GET /api/v1/reports/{scan_id}`
 - `GET /api/v1/reports/{scan_id}/download`
+
+`GET /api/v1/vulnerabilities` lists findings owned by the authenticated user.
+
+## Frontend integration
+
+The React application loads scans, findings, dashboard metrics, and report previews from FastAPI. Browser storage is limited to theme, interface preferences, and the JWT. Seed scans and generated finding data are not used. Scanner results and AI-generated recommendations are presented separately.
 
 ## Risk formula
 

@@ -103,10 +103,24 @@ def _deduplicate(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[tuple[str, str, int]] = set()
     unique: list[dict[str, Any]] = []
     for finding in findings:
-        key = (finding["rule_id"], finding["file_name"], finding["line_number"])
-        if key not in seen:
-            seen.add(key)
-            unique.append(finding)
+        key = (
+            str(finding["vulnerability_type"]).lower(),
+            finding["file_name"],
+            finding["line_number"],
+        )
+        if key in seen:
+            existing = next(
+                (item for item in unique
+                 if (str(item["vulnerability_type"]).lower(), item["file_name"], item["line_number"]) == key),
+                None,
+            )
+            if existing is not None:
+                sources = {part.strip() for part in existing["scanner_source"].split("+")}
+                sources.add(finding["scanner_source"])
+                existing["scanner_source"] = "+".join(sorted(sources))
+            continue
+        seen.add(key)
+        unique.append(finding)
     return unique
 
 

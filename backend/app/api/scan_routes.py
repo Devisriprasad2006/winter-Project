@@ -10,7 +10,11 @@ from backend.app.core.security import get_current_user
 from backend.app.database.connection import get_db, get_session_factory
 from backend.app.database.models import Recommendation, Scan, User, Vulnerability
 from backend.app.database.schemas import ScanResponse, VulnerabilityResponse
-from backend.app.intelligence.llm_service import generate_recommendation
+from backend.app.services.ai.secure_code_lm import (
+    SecureCodeLM,
+    SecureCodeLMUnavailable,
+)
+from backend.app.services.ai.response_validator import AIResponseValidationError
 from backend.app.scanner.scanner_manager import scan_source
 from backend.app.services.risk_service import RISK_FORMULA, calculate_risk_score
 
@@ -25,46 +29,86 @@ def _owned_scan(db: Session, scan_id: str, user: User) -> Scan:
     return scan
 
 
-def process_scan(scan_id: str, source: str, language: str, filename: str) -> None:
+def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> None:
     db = get_session_factory()()
     try:
         scan = db.get(Scan, scan_id)
         if scan is None:
             return
         scan.status = "processing"
+        scan.ai_status = "processing"
         db.commit()
         settings = get_settings()
-        result = scan_source(source, language, filename, settings.scan_timeout)
-        scan.lines_of_code = len(source.splitlines())
+        all_warnings: list[str] = []
+        total_lines = 0
+        for source_item in sources:
+            source = source_item["source"]
+            filename = source_item["filename"]
+            total_lines += len(source.splitlines())
+            result = scan_source(source, language, filename, settings.scan_timeout)
+            all_warnings.extend(result["warnings"])
 
-        for item in result["findings"]:
-            finding = Vulnerability(
-                scan_id=scan.id,
-                rule_id=item["rule_id"],
-                vulnerability_type=item["vulnerability_type"],
-                severity=item["severity"],
-                file_name=item["file_name"],
-                line_number=item["line_number"],
-                code_snippet=item["code_snippet"],
-                description=item["description"],
-                scanner_source=item["scanner_source"],
-                status=item["status"],
-            )
-            db.add(finding)
-            db.flush()
-            recommendation = generate_recommendation(item)
-            db.add(Recommendation(
-                vulnerability_id=finding.id,
-                explanation=recommendation["explanation"] or "",
-                impact=recommendation["impact"] or "",
-                secure_recommendation=recommendation["secure_recommendation"] or "",
-                corrected_code=recommendation["corrected_code"],
-            ))
+            for item in result["findings"]:
+                finding = Vulnerability(
+                    scan_id=scan.id,
+                    rule_id=item["rule_id"],
+                    vulnerability_type=item["vulnerability_type"],
+                    severity=item["severity"],
+                    file_name=item["file_name"],
+                    line_number=item["line_number"],
+                    code_snippet=item["code_snippet"],
+                    description=item["description"],
+                    scanner_source=item["scanner_source"],
+                    status=item["status"],
+                )
+                db.add(finding)
+                db.flush()
+                ai_generated = False
+                recommendation_data = {
+                    "explanation": item["description"],
+                    "impact": "The finding may enable a security impact when attacker-controlled data reaches this code path.",
+                    "secure_recommendation": "Review the surrounding data flow and apply framework-provided safe APIs.",
+                    "corrected_code": None,
+                }
+                if settings.llm_provider == "ollama":
+                    try:
+                        ai_response = SecureCodeLM(settings).explain_finding(
+                            item,
+                            item.get("code_snippet") or "",
+                        )
+                        recommendation_data = {
+                            "explanation": ai_response.summary,
+                            "impact": ai_response.impact,
+                            "secure_recommendation": ai_response.recommendation,
+                            "corrected_code": ai_response.secure_code,
+                        }
+                        ai_generated = True
+                    except (SecureCodeLMUnavailable, AIResponseValidationError):
+                        ai_generated = False
+                db.add(Recommendation(
+                    vulnerability_id=finding.id,
+                    explanation=recommendation_data["explanation"],
+                    impact=recommendation_data["impact"],
+                    secure_recommendation=recommendation_data["secure_recommendation"],
+                    corrected_code=recommendation_data["corrected_code"],
+                    ai_generated=ai_generated,
+                ))
 
         db.flush()
+        scan.lines_of_code = total_lines
         scan.risk_score = calculate_risk_score(scan.vulnerabilities)
-        scan.status = "partially_completed" if result["warnings"] else "completed"
-        scan.error_message = "; ".join(result["warnings"]) if result["warnings"] else None
+        scan.status = "partially_completed" if all_warnings else "completed"
+        scan.ai_status = (
+            "completed"
+            if settings.llm_provider == "ollama"
+            and any(
+                recommendation.ai_generated
+                for finding in scan.vulnerabilities
+                for recommendation in ([finding.recommendation] if finding.recommendation else [])
+            )
+            else "unavailable"
+        )
+        scan.error_message = "; ".join(dict.fromkeys(all_warnings)) if all_warnings else None
         scan.completed_at = datetime.utcnow()
         db.commit()
     except Exception as exc:
@@ -85,7 +129,7 @@ async def start_scan(
     language: str = Form(...),
     code: str = Form(""),
     filename: str = Form("pasted-source"),
-    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Scan:
@@ -93,10 +137,9 @@ async def start_scan(
     if normalized_language not in SUPPORTED:
         raise HTTPException(status_code=400, detail="Only Java and Python scans are currently supported")
 
-    source = code
-    safe_filename = Path(filename).name or "pasted-source"
-    if file is not None:
-        settings = get_settings()
+    source_items: list[dict[str, str]] = []
+    settings = get_settings()
+    for file in files:
         safe_filename = Path(file.filename or "uploaded-source").name
         extension = Path(safe_filename).suffix.lower()
         if extension != SUPPORTED[normalized_language]:
@@ -110,25 +153,37 @@ async def start_scan(
             source = content.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise HTTPException(status_code=400, detail="Uploaded file must be valid UTF-8 text") from exc
-    elif not source.strip():
+        source_items.append({"filename": safe_filename, "source": source})
+
+    if code.strip():
+        safe_filename = Path(filename).name or "pasted-source"
+        if normalized_language == "java" and not safe_filename.lower().endswith(".java"):
+            safe_filename = f"{safe_filename}.java"
+        if normalized_language == "python" and not safe_filename.lower().endswith(".py"):
+            safe_filename = f"{safe_filename}.py"
+        source_items.append({"filename": safe_filename, "source": code})
+
+    if not source_items:
         raise HTTPException(status_code=400, detail="Provide source code or upload a source file")
 
-    if normalized_language == "java" and not safe_filename.lower().endswith(".java"):
-        safe_filename = f"{safe_filename}.java"
-    if normalized_language == "python" and not safe_filename.lower().endswith(".py"):
-        safe_filename = f"{safe_filename}.py"
+    scan_filename = (
+        source_items[0]["filename"]
+        if len(source_items) == 1
+        else f"{len(source_items)} source files"
+    )
+    total_lines = sum(len(item["source"].splitlines()) for item in source_items)
 
     scan = Scan(
         user_id=current_user.id,
-        filename=safe_filename,
+        filename=scan_filename,
         programming_language=normalized_language,
         status="pending",
-        lines_of_code=len(source.splitlines()),
+        lines_of_code=total_lines,
     )
     db.add(scan)
     db.commit()
     db.refresh(scan)
-    background_tasks.add_task(process_scan, scan.id, source, normalized_language, safe_filename)
+    background_tasks.add_task(process_scan, scan.id, source_items, normalized_language)
     return scan
 
 
@@ -145,7 +200,11 @@ def get_scan(scan_id: str, db: Session = Depends(get_db), current_user: User = D
 @router.get("/{scan_id}/status")
 def get_status(scan_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> dict[str, str | None]:
     scan = _owned_scan(db, scan_id, current_user)
-    return {"status": scan.status, "error_message": scan.error_message}
+    return {
+        "status": scan.status,
+        "error_message": scan.error_message,
+        "ai_status": scan.ai_status,
+    }
 
 
 @router.get("/{scan_id}/results")

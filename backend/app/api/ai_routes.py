@@ -1,0 +1,132 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.core.config import get_settings
+from backend.app.core.security import get_current_user
+from backend.app.database.models import User
+from backend.app.database.connection import get_db
+from backend.app.database.models import Scan, Vulnerability
+from backend.app.services.ai.ai_schemas import (
+    CodeReviewResponse,
+    FindingAIResponse,
+    SecuritySummaryResponse,
+)
+from backend.app.services.ai.ollama_provider import OllamaCloudProvider
+from backend.app.services.ai.secure_code_lm import SecureCodeLM, SecureCodeLMUnavailable
+from backend.app.services.ai.response_validator import AIResponseValidationError
+
+router = APIRouter(prefix="/ai", tags=["SecureCodeLM"])
+
+
+class CodeReviewRequest(BaseModel):
+    language: str = Field(pattern="^(java|python)$")
+    source: str = Field(min_length=1, max_length=4000)
+
+
+@router.get("/status")
+def ai_status(current_user: User = Depends(get_current_user)) -> dict[str, object]:
+    provider = OllamaCloudProvider(get_settings())
+    status = provider.health()
+    status["note"] = (
+        "Static scanning remains available without AI analysis."
+        if status["status"] != "configured"
+        else "AI provider configuration is present; a live model call is not implied."
+    )
+    return status
+
+
+def _owned_finding(db: Session, finding_id: str, user: User) -> Vulnerability:
+    finding = db.scalar(
+        select(Vulnerability)
+        .join(Vulnerability.scan)
+        .where(Vulnerability.id == finding_id, Vulnerability.scan.has(user_id=user.id))
+    )
+    if finding is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
+    return finding
+
+
+def _owned_scan(db: Session, scan_id: str, user: User) -> Scan:
+    scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == user.id))
+    if scan is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found")
+    return scan
+
+
+@router.post("/findings/{finding_id}/explain", response_model=FindingAIResponse)
+def explain_finding(
+    finding_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> FindingAIResponse:
+    finding = _owned_finding(db, finding_id, current_user)
+    payload = {
+        "rule_id": finding.rule_id,
+        "vulnerability_type": finding.vulnerability_type,
+        "severity": finding.severity,
+        "file_name": finding.file_name,
+        "line_number": finding.line_number,
+        "description": finding.description,
+        "scanner_source": finding.scanner_source,
+    }
+    try:
+        return SecureCodeLM(get_settings()).explain_finding(payload, finding.code_snippet or "")
+    except SecureCodeLMUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except AIResponseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.post("/scans/{scan_id}/review", response_model=CodeReviewResponse)
+def review_code(
+    scan_id: str,
+    payload: CodeReviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CodeReviewResponse:
+    _owned_scan(db, scan_id, current_user)
+    try:
+        return SecureCodeLM(get_settings()).review_code(payload.language, payload.source)
+    except SecureCodeLMUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except AIResponseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.post("/scans/{scan_id}/summary", response_model=SecuritySummaryResponse)
+def summarize_scan(
+    scan_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> SecuritySummaryResponse:
+    scan = _owned_scan(db, scan_id, current_user)
+    severity_counts: dict[str, int] = {}
+    for finding in scan.vulnerabilities:
+        severity_counts[finding.severity.lower()] = severity_counts.get(finding.severity.lower(), 0) + 1
+    scan_data = {
+        "scan_id": scan.id,
+        "filename": scan.filename,
+        "language": scan.programming_language,
+        "status": scan.status,
+        "risk_score": scan.risk_score,
+        "severity_counts": severity_counts,
+        "findings": [
+            {
+                "rule_id": finding.rule_id,
+                "vulnerability_type": finding.vulnerability_type,
+                "severity": finding.severity,
+                "file_name": finding.file_name,
+                "line_number": finding.line_number,
+                "scanner_source": finding.scanner_source,
+            }
+            for finding in scan.vulnerabilities
+        ],
+    }
+    try:
+        return SecureCodeLM(get_settings()).summarize(scan_data)
+    except SecureCodeLMUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except AIResponseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc

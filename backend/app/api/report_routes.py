@@ -1,4 +1,6 @@
 from io import BytesIO
+from html import escape
+from collections import Counter
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from reportlab.lib.pagesizes import letter
@@ -57,23 +59,36 @@ def download_report(scan_id: str, db: Session = Depends(get_db), current_user: U
     content: list[object] = [
         Paragraph("Secure Code Analyzer Report", styles["Title"]),
         Paragraph(f"Scan ID: {scan.id}", styles["Normal"]),
-        Paragraph(f"File: {scan.filename}", styles["Normal"]),
-        Paragraph(f"Language: {scan.programming_language}", styles["Normal"]),
-        Paragraph(f"Status: {scan.status}", styles["Normal"]),
+        Paragraph(f"Scan date: {scan.created_at.isoformat()}", styles["Normal"]),
+        Paragraph(f"File: {escape(scan.filename)}", styles["Normal"]),
+        Paragraph(f"Language: {escape(scan.programming_language)}", styles["Normal"]),
+        Paragraph(f"Status: {escape(scan.status)}", styles["Normal"]),
         Paragraph(f"Estimated risk score: {scan.risk_score}/100", styles["Normal"]),
         Spacer(1, 12),
     ]
+    counts = Counter(finding.severity.lower() for finding in scan.vulnerabilities)
+    content.append(Paragraph(
+        "Severity: "
+        + ", ".join(
+            f"{severity.title()} {counts[severity]}"
+            for severity in ("critical", "high", "medium", "low", "informational")
+        ),
+        styles["Normal"],
+    ))
+    content.append(Spacer(1, 12))
     if scan.vulnerabilities:
         for finding in scan.vulnerabilities:
             content.extend([
-                Paragraph(f"{finding.severity} - {finding.vulnerability_type}", styles["Heading3"]),
-                Paragraph(f"Location: {finding.file_name}:{finding.line_number}", styles["Normal"]),
-                Paragraph(f"Rule: {finding.rule_id}", styles["Normal"]),
-                Paragraph(finding.description, styles["Normal"]),
+                Paragraph(f"{escape(finding.severity)} - {escape(finding.vulnerability_type)}", styles["Heading3"]),
+                Paragraph(f"Location: {escape(finding.file_name)}:{finding.line_number}", styles["Normal"]),
+                Paragraph(f"Rule: {escape(finding.rule_id)}", styles["Normal"]),
+                Paragraph(escape(finding.description), styles["Normal"]),
                 Paragraph(
-                    finding.recommendation.secure_recommendation
-                    if finding.recommendation
-                    else "Review this finding and apply an appropriate framework-specific fix.",
+                    escape(
+                        finding.recommendation.secure_recommendation
+                        if finding.recommendation
+                        else "Review this finding and apply an appropriate framework-specific fix."
+                    ),
                     styles["Normal"],
                 ),
                 Spacer(1, 8),

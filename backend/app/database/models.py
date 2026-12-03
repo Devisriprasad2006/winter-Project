@@ -30,6 +30,7 @@ class Scan(Base):
     lines_of_code: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     risk_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unavailable")
     created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
@@ -73,6 +74,7 @@ class Recommendation(Base):
     impact: Mapped[str] = mapped_column(Text, nullable=False)
     secure_recommendation: Mapped[str] = mapped_column(Text, nullable=False)
     corrected_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_generated: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
 
     vulnerability: Mapped["Vulnerability"] = relationship(back_populates="recommendation")

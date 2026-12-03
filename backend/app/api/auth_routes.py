@@ -5,7 +5,13 @@ from sqlalchemy.orm import Session
 from backend.app.core.security import create_access_token, get_current_user, hash_password, verify_password
 from backend.app.database.connection import get_db
 from backend.app.database.models import User
-from backend.app.database.schemas import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from backend.app.database.schemas import (
+    LoginRequest,
+    ProfileUpdateRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -36,4 +42,16 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
 
 @router.get("/me", response_model=UserResponse)
 def get_me(current_user: User = Depends(get_current_user)) -> User:
+    return current_user
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_profile(
+    payload: ProfileUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    current_user.name = payload.name.strip()
+    db.commit()
+    db.refresh(current_user)
     return current_user

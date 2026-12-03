@@ -28,18 +28,23 @@ class UserResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ProfileUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
 class RecommendationResponse(BaseModel):
     explanation: str
     impact: str
     secure_recommendation: str
     corrected_code: str | None
-    ai_generated: bool = True
+    ai_generated: bool = False
 
     model_config = {"from_attributes": True}
 
 
 class VulnerabilityResponse(BaseModel):
     id: str
+    scan_id: str
     rule_id: str
     vulnerability_type: str
     severity: str
@@ -66,6 +71,7 @@ class ScanResponse(BaseModel):
     lines_of_code: int
     risk_score: int
     error_message: str | None = None
+    ai_status: str = "unavailable"
     created_at: datetime
     completed_at: datetime | None = None
 
