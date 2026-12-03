@@ -96,6 +96,17 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function readPreferences(): Preferences {
+  const saved = readStorage<Partial<Preferences>>('secure-code-preferences', {})
+  return {
+    ...defaultPreferences,
+    ...saved,
+    name: defaultPreferences.name,
+    email: '',
+    notifications: { ...defaultPreferences.notifications, ...saved.notifications },
+  }
+}
+
 function mapBackendFinding(finding: {
   id: string
   scan_id: string
@@ -137,6 +148,23 @@ function mapBackendFinding(finding: {
 
 function averageScore(scans: ScanRecord[]) {
   return scans.length ? Math.round(scans.reduce((sum, scan) => sum + scan.score, 0) / scans.length) : 0
+}
+
+function mapScanStatus(status: string): ScanRecord['status'] {
+  switch (status) {
+    case 'pending': return 'Pending'
+    case 'processing': return 'Processing'
+    case 'partially_completed': return 'Partially completed'
+    case 'failed': return 'Failed'
+    default: return 'Unknown'
+  }
+}
+
+function scanStatusTone(status: ScanRecord['status']) {
+  if (status === 'Completed') return 'completed'
+  if (status === 'Failed') return 'failed'
+  if (status === 'Partially completed') return 'partial'
+  return 'in-progress'
 }
 
 function Badge({ children, tone = '' }: { children: ReactNode; tone?: string }) {
@@ -354,7 +382,7 @@ function ScanTable({ scans, findings }: { scans: ScanRecord[]; findings: Finding
       {scans.length ? <div className="table-scroll"><table><thead><tr><th>Project / file</th><th>Language</th><th>Scan date</th><th>Findings</th><th>Score</th><th>Status</th><th /></tr></thead><tbody>
         {scans.map((scan) => {
           const count = findings.filter((finding) => finding.scanId === scan.id).length
-          return <tr key={scan.id} onClick={() => navigate(`/results/${scan.id}`)}><td><div className="file-cell"><span className="file-icon"><Code2 size={16} /></span><b>{scan.name}</b></div></td><td><Badge>{scan.lang}</Badge></td><td>{formatDate(scan.date)}</td><td><b>{count}</b></td><td><b>{scan.score}</b></td><td><Badge tone="completed">{scan.status}</Badge></td><td><ChevronRight size={15} /></td></tr>
+          return <tr key={scan.id} onClick={() => navigate(`/results/${scan.id}`)}><td><div className="file-cell"><span className="file-icon"><Code2 size={16} /></span><b>{scan.name}</b></div></td><td><Badge>{scan.lang}</Badge></td><td>{formatDate(scan.date)}</td><td><b>{count}</b></td><td><b>{scan.score}</b></td><td><Badge tone={scanStatusTone(scan.status)}>{scan.status}</Badge></td><td><ChevronRight size={15} /></td></tr>
         })}
       </tbody></table></div> : <EmptyState title="No scans to show" description="Your scan activity will appear here after you run a scan." />}
     </section>
@@ -475,7 +503,7 @@ function Results() {
   const { scanId } = useParams()
   const { scans, findings } = useApp()
   const navigate = useNavigate()
-  const scan = scans.find((item) => item.id === scanId) ?? scans[0]
+  const scan = scanId ? scans.find((item) => item.id === scanId) : scans[0]
   const [query, setQuery] = useState('')
   const [severity, setSeverity] = useState('All')
   const [sort, setSort] = useState<'severity' | 'file' | 'line'>('severity')
@@ -529,6 +557,13 @@ function Results() {
     <Layout title="Scan Results">
       <PageHeading title="Scan results" description={<span className="description-inline">Detailed findings for <b>{scan.name}</b></span>}
         actions={<><button className="button secondary" type="button" onClick={() => void downloadPdf()}><Download size={15} /> Download PDF</button><button className="button secondary" type="button" onClick={() => navigate('/reports')}><FileText size={15} /> Report preview</button></>} />
+      {scan.status !== 'Completed' && <div className="demo-notice compact" role="status"><AlertTriangle size={15} /><span>{scan.status === 'Partially completed'
+        ? `Some scanners could not finish. Available results may be incomplete.${scan.statusMessage ? ` ${scan.statusMessage}` : ''}`
+        : scan.status === 'Failed'
+          ? `This scan failed.${scan.statusMessage ? ` ${scan.statusMessage}` : ''}`
+          : scan.status === 'Unknown'
+            ? 'The backend returned an unrecognized scan status.'
+            : `This scan is ${scan.status.toLowerCase()}; results may not be ready yet.`}</span></div>}
       <div className="result-summary">
         <section className="panel result-score-panel"><div><span className="eyebrow">SECURITY SCORE</span><SecurityScore score={scan.score} /></div><div className="result-score-copy"><Badge tone={scan.score >= 80 ? 'completed' : 'medium'}>{scan.score >= 80 ? 'Good' : 'Needs review'}</Badge><b>{scanFindings.length} findings detected</b><span>Scanned {formatDate(scan.date)}</span><small>Resolve higher-risk items first to strengthen your score.</small></div></section>
         <div className="result-severity-grid">{severities.map((item) => <div className={`severity-tile ${item.toLowerCase()}`} key={item}><span>{item}</span><b>{counts[item]}</b><small>findings</small></div>)}</div>
@@ -744,7 +779,7 @@ function History() {
         {pageItems.length ? <div className="table-scroll"><table><thead><tr><th>Scan ID</th><th>Project / file</th><th>Language</th><th>Date</th><th>Findings</th><th>Risk score</th><th>Status</th><th>Actions</th></tr></thead><tbody>{pageItems.map((scan) => {
           const scanFindings = findings.filter((finding) => finding.scanId === scan.id)
           const counts = getCounts(scanFindings)
-          return <tr key={scan.id}><td><code className="scan-id">{scan.id}</code></td><td><b>{scan.name}</b><small className="muted-cell">{counts.Critical} critical · {counts.High} high</small></td><td><Badge>{scan.lang}</Badge></td><td>{formatDate(scan.date)}</td><td>{scanFindings.length}</td><td><b>{scan.score}</b></td><td><Badge tone={scan.status === 'Completed' ? 'completed' : 'in-progress'}>{scan.status}</Badge></td><td><div className="table-actions"><button type="button" className="row-action" aria-label={`View results for ${scan.name}`} title="View results" onClick={() => navigate(`/results/${scan.id}`)}><ChevronRight size={16} /></button><button type="button" className="row-action delete-action" aria-label={`Delete ${scan.name}`} title="Delete scan" onClick={() => setDeleteId(scan.id)}><Trash2 size={15} /></button></div></td></tr>
+          return <tr key={scan.id}><td><code className="scan-id">{scan.id}</code></td><td><b>{scan.name}</b><small className="muted-cell">{counts.Critical} critical · {counts.High} high</small>{scan.status === 'Partially completed' && scan.statusMessage && <small className="muted-cell">{scan.statusMessage}</small>}</td><td><Badge>{scan.lang}</Badge></td><td>{formatDate(scan.date)}</td><td>{scanFindings.length}</td><td><b>{scan.score}</b></td><td><Badge tone={scanStatusTone(scan.status)}>{scan.status}</Badge></td><td><div className="table-actions"><button type="button" className="row-action" aria-label={`View results for ${scan.name}`} title="View results" onClick={() => navigate(`/results/${scan.id}`)}><ChevronRight size={16} /></button><button type="button" className="row-action delete-action" aria-label={`Delete ${scan.name}`} title="Delete scan" onClick={() => setDeleteId(scan.id)}><Trash2 size={15} /></button></div></td></tr>
         })}</tbody></table></div> : <EmptyState title="No scans match these filters" description={scans.length ? 'Try adjusting the search or filters.' : 'Run a scan to create a history entry.'} action={!scans.length && <NavLink className="button primary" to="/scan">Start a scan</NavLink>} />}
         <div className="pagination"><span>Showing {filtered.length ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, filtered.length)} of {filtered.length} scans</span><div><button type="button" className="page-button" disabled={page <= 1} aria-label="Previous page" onClick={() => setPage((current) => Math.max(1, current - 1))}><ChevronLeft size={15} /></button><span>Page {page} of {pageCount}</span><button type="button" className="page-button" disabled={page >= pageCount} aria-label="Next page" onClick={() => setPage((current) => Math.min(pageCount, current + 1))}><ChevronRight size={15} /></button></div></div>
       </section>
@@ -769,10 +804,11 @@ function Analytics() {
   const [range, setRange] = useState('Last 90 days')
   const days = range === 'Last 7 days' ? 7 : range === 'Last 30 days' ? 30 : range === 'Last 90 days' ? 90 : Number.POSITIVE_INFINITY
   const filteredScans = scans.filter((scan) => (referenceTime - new Date(scan.date).getTime()) / 86400000 <= days)
+  const completedScans = filteredScans.filter((scan) => scan.status === 'Completed')
   const filteredIds = new Set(filteredScans.map((scan) => scan.id))
   const filteredFindings = findings.filter((finding) => filteredIds.has(finding.scanId))
   const counts = getCounts(filteredFindings)
-  const trend = filteredScans.slice().sort((first, second) => first.date.localeCompare(second.date)).map((scan) => ({
+  const trend = completedScans.slice().sort((first, second) => first.date.localeCompare(second.date)).map((scan) => ({
     date: new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(scan.date)),
     score: scan.score,
     findings: findings.filter((finding) => finding.scanId === scan.id).length,
@@ -786,7 +822,7 @@ function Analytics() {
   return (
     <Layout title="Security Analytics">
       <PageHeading title="Security analytics" description="Explore posture, severity, and scan activity across your workspace." actions={<label className="range-select"><SlidersHorizontal size={15} /><select value={range} onChange={(event) => setRange(event.target.value)} aria-label="Analytics date range"><option>Last 7 days</option><option>Last 30 days</option><option>Last 90 days</option><option>All time</option></select></label>} />
-      <div className="analytics-stat-grid"><MetricCard label="Scans in range" value={filteredScans.length} note={range} icon={<Activity size={18} />} tone="teal" /><MetricCard label="Average score" value={`${averageScore(filteredScans)}/100`} note={`${scoreChange >= 0 ? '+' : ''}${scoreChange} points in range`} icon={<ShieldCheck size={18} />} tone="blue" /><MetricCard label="Findings" value={filteredFindings.length} note="Across filtered scans" icon={<ShieldAlert size={18} />} tone="orange" /></div>
+      <div className="analytics-stat-grid"><MetricCard label="Scans in range" value={filteredScans.length} note={range} icon={<Activity size={18} />} tone="teal" /><MetricCard label="Average score" value={`${averageScore(completedScans)}/100`} note={`${scoreChange >= 0 ? '+' : ''}${scoreChange} points in range`} icon={<ShieldCheck size={18} />} tone="blue" /><MetricCard label="Findings" value={filteredFindings.length} note="Across filtered scans" icon={<ShieldAlert size={18} />} tone="orange" /></div>
       <div className="analytics-grid">
         <section className="panel chart-panel analytics-wide"><PanelTitle title="Security score trend" subtitle="Score per completed scan" />{trend.length ? <Suspense fallback={<ChartLoading />}><ScoreTrendChart data={trend} /></Suspense> : <EmptyState title="No scans in this period" description="Choose a wider date range to see a trend." />}</section>
         <section className="panel chart-panel"><PanelTitle title="Severity distribution" subtitle={`${filteredFindings.length} findings`} />{filteredFindings.length ? <div className="distribution-content analytics-pie"><Suspense fallback={<ChartLoading />}><DistributionChart data={severityData} width="56%" height={230} innerRadius={55} outerRadius={78} /></Suspense><div className="chart-legend">{severityData.map((item) => <div className="legend-row" key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><b>{item.value}</b></div>)}</div></div> : <EmptyState title="No findings in this period" description="Try a wider date range." />}</section>
@@ -799,34 +835,61 @@ function Analytics() {
 
 function Reports() {
   const { scans, findings, addToast } = useApp()
-  const [selectedId, setSelectedId] = useState(scans[0]?.id ?? '')
-  const [preview, setPreview] = useState<{
+  const [selectedId, setSelectedId] = useState('')
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [previewState, setPreviewState] = useState<{
+    scanId: string
+    attempt: number
+    data?: {
     filename: string
     language: string
     status: string
     risk_score: number
-    findings: Array<{ severity: string; type: string; file: string; line: number; description: string; recommendation: string | null }>
+    findings: Array<{
+      severity: string
+      type: string
+      file: string
+      line: number
+      description: string
+      scanner_source: string
+      recommendation: string | null
+      ai_generated: boolean
+    }>
+    }
+    error?: string
   } | null>(null)
-  const [reportError, setReportError] = useState<string | null>(null)
-  const scan = scans.find((item) => item.id === selectedId)
-  const scanFindings = findings.filter((finding) => finding.scanId === selectedId)
+  const scan = scans.find((item) => item.id === selectedId) ?? scans[0]
+  const validSelectedId = scan?.id ?? ''
+  const scanFindings = findings.filter((finding) => finding.scanId === validSelectedId)
   const counts = getCounts(scanFindings)
   const navigate = useNavigate()
+  const currentPreviewState = previewState?.scanId === validSelectedId && previewState.attempt === previewAttempt
+    ? previewState
+    : null
+  const preview = currentPreviewState?.data ?? null
+  const reportError = currentPreviewState?.error ?? null
+  const previewLoading = Boolean(validSelectedId && !currentPreviewState)
 
   useEffect(() => {
-    if (!selectedId) return
+    if (!validSelectedId) return
     let active = true
-    getReportPreview(selectedId)
+    getReportPreview(validSelectedId)
       .then((value) => {
-        if (active) setPreview(value)
+        if (active) setPreviewState({ scanId: validSelectedId, attempt: previewAttempt, data: value })
       })
       .catch(() => {
-        if (active) setReportError('Could not load this report preview.')
+        if (active) setPreviewState({
+          scanId: validSelectedId,
+          attempt: previewAttempt,
+          error: 'Could not load this report preview.',
+        })
       })
     return () => {
       active = false
     }
-  }, [selectedId])
+  }, [validSelectedId, previewAttempt])
+
+  const retryPreview = () => setPreviewAttempt((attempt) => attempt + 1)
 
   async function downloadPdf() {
     if (!scan) return
@@ -849,13 +912,14 @@ function Reports() {
     <Layout title="Reports">
       <PageHeading title="Security reports" description="Preview and download reports generated from real scan records." actions={scan ? <button type="button" className="button primary" onClick={() => void downloadPdf()}><Download size={15} /> Download PDF</button> : undefined} />
       {scans.length ? <>
-        <div className="report-select-row"><label htmlFor="report-scan">Report for</label><select id="report-scan" className="select-control" value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>{scans.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select><Badge>Owned scan</Badge></div>
-        {reportError && <div className="demo-notice compact"><AlertTriangle size={15} /><span>{reportError}</span></div>}
-        {scan && <article className="panel report-preview">
+        <div className="report-select-row"><label htmlFor="report-scan">Report for</label><select id="report-scan" className="select-control" value={validSelectedId} onChange={(event) => setSelectedId(event.target.value)}>{scans.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select><Badge>Owned scan</Badge></div>
+        {previewLoading && <div className="demo-notice compact" role="status"><Activity size={15} /><span>Loading report preview…</span></div>}
+        {reportError && <div className="demo-notice compact" role="alert"><AlertTriangle size={15} /><span>{reportError}</span><button type="button" className="text-button" onClick={retryPreview}>Retry</button></div>}
+        {scan && preview && !previewLoading && <article className="panel report-preview">
           <div className="report-cover"><div className="report-brand"><ShieldCheck size={21} /><span>SECURE CODE ANALYZER</span></div><Badge tone="medium">SCANNER REPORT</Badge><h2>Security scan report</h2><p>{preview?.filename ?? scan.name}</p><span>Scan {scan.id} · {formatDate(scan.date)}</span></div>
           <div className="report-body"><div className="report-summary"><div><span>Estimated risk</span><b>{preview?.risk_score ?? scan.score}<small>/100</small></b></div><div><span>Total findings</span><b>{scanFindings.length}</b></div><div><span>Language</span><b className="report-lang">{preview?.language ?? scan.lang}</b></div></div>
             <h3>Severity breakdown</h3><div className="report-severity">{severities.map((severity) => <div key={severity}><i style={{ background: severityColor[severity] }} /><span>{severity}</span><b>{counts[severity]}</b></div>)}</div>
-            <h3>Findings and remediation</h3>{(preview?.findings ?? []).length ? <div className="report-findings">{(preview?.findings ?? []).map((finding, index) => <div className="report-finding" key={`${finding.file}-${finding.line}-${index}`}><div><Badge tone={finding.severity.toLowerCase()}>{finding.severity}</Badge><b>{finding.type}</b></div><span>{finding.file}:{finding.line}</span><p>{finding.description}</p>{finding.recommendation && <p><b>Recommendation:</b> {finding.recommendation}</p>}</div>)}</div> : <p>No scanner findings were reported for this scan.</p>}
+            <h3>Findings and remediation</h3>{preview.findings.length ? <div className="report-findings">{preview.findings.map((finding, index) => <div className="report-finding" key={`${finding.file}-${finding.line}-${index}`}><div><Badge tone={finding.severity.toLowerCase()}>{finding.severity}</Badge><b>{finding.type}</b></div><span>{finding.file}:{finding.line} · {finding.scanner_source}</span><p>{finding.description}</p>{finding.recommendation && <p><b>{finding.ai_generated ? 'AI recommendation:' : 'Recommendation:'}</b> {finding.recommendation}</p>}</div>)}</div> : <p>No scanner findings were reported for this scan.</p>}
             <div className="report-footnote"><AlertTriangle size={15} /> Scanner findings may be incomplete or false positives. This report is not a guarantee of security.</div>
             <button type="button" className="text-button" onClick={() => navigate(`/results/${scan.id}`)}>Open full scan results <ChevronRight size={15} /></button>
           </div>
@@ -870,8 +934,8 @@ function SettingsPage() {
   const [saved, setSaved] = useState(false)
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!preferences.name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(preferences.email)) {
-      addToast('Enter a display name and a valid email address.', 'error')
+    if (!preferences.name.trim()) {
+      addToast('Enter a display name.', 'error')
       return
     }
     try {
@@ -885,7 +949,7 @@ function SettingsPage() {
     }
   }
   function resetSettings() {
-    setPreferences(defaultPreferences)
+    setPreferences((current) => ({ ...defaultPreferences, name: current.name, email: current.email }))
     addToast('Preferences reset to defaults.', 'success')
   }
   function setNotification(key: keyof Preferences['notifications'], checked: boolean) {
@@ -896,7 +960,7 @@ function SettingsPage() {
       <PageHeading title="Settings" description="Manage your local profile and application preferences." />
       <form className="settings-layout" onSubmit={saveSettings}>
         <section className="panel settings-section"><div className="settings-section-head"><div className="settings-icon"><Settings size={17} /></div><div><h2>Profile information</h2><p>Account details loaded from the authenticated backend user.</p></div></div>
-          <div className="form-grid"><label>Display name<input value={preferences.name} onChange={(event) => setPreferences((current) => ({ ...current, name: event.target.value }))} autoComplete="name" required /></label><label>Email address<input type="email" value={preferences.email} onChange={(event) => setPreferences((current) => ({ ...current, email: event.target.value }))} autoComplete="email" required /></label></div>
+          <div className="form-grid"><label>Display name<input value={preferences.name} onChange={(event) => setPreferences((current) => ({ ...current, name: event.target.value }))} autoComplete="name" required /></label><label>Email address<input type="email" value={preferences.email} autoComplete="email" readOnly aria-readonly="true" /><small>Email updates are not currently supported.</small></label></div>
         </section>
         <section className="panel settings-section"><div className="settings-section-head"><div className="settings-icon"><SlidersHorizontal size={17} /></div><div><h2>Application preferences</h2><p>Adjust how the workspace looks and behaves.</p></div></div>
           <div className="form-grid"><label>Default scan language<select value={preferences.defaultLanguage} onChange={(event) => setPreferences((current) => ({ ...current, defaultLanguage: event.target.value }))}>{['Java', 'Python'].map((item) => <option key={item}>{item}</option>)}</select></label><label>Theme<select value={preferences.theme} onChange={(event) => setPreferences((current) => ({ ...current, theme: event.target.value as Preferences['theme'] }))}><option value="dark">Dark</option><option value="light">Light</option></select></label></div>
@@ -943,12 +1007,12 @@ function Help() {
   )
 }
 
-function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
+function AuthGate({ onAuthenticated, initialError }: { onAuthenticated: () => void; initialError: string }) {
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError)
   const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent) {
@@ -992,11 +1056,13 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
 }
 
 function App() {
-  const [authenticated, setAuthenticated] = useState(() => Boolean(localStorage.getItem('secure-code-access-token')))
+  const [authenticated, setAuthenticated] = useState(false)
+  const [authChecking, setAuthChecking] = useState(() => Boolean(localStorage.getItem('secure-code-access-token')))
+  const [authError, setAuthError] = useState('')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [scans, setScans] = useState<ScanRecord[]>([])
   const [findings, setFindings] = useState<Finding[]>([])
-  const [preferences, setPreferences] = useState<Preferences>(() => readStorage('secure-code-preferences', defaultPreferences))
+  const [preferences, setPreferences] = useState<Preferences>(readPreferences)
   const [dashboard, setDashboard] = useState<DashboardData | null>(null)
   const [dataLoading, setDataLoading] = useState(false)
   const [dataError, setDataError] = useState<string | null>(null)
@@ -1021,6 +1087,7 @@ function App() {
         created_at: string
         risk_score: number
         status: string
+        error_message?: string | null
         ai_status?: 'processing' | 'completed' | 'unavailable' | 'failed'
       }) => ({
         id: scan.id,
@@ -1028,11 +1095,8 @@ function App() {
         lang: scan.programming_language.charAt(0).toUpperCase() + scan.programming_language.slice(1),
         date: scan.created_at,
         score: scan.risk_score,
-        status: scan.status === 'failed'
-          ? 'Failed'
-          : scan.status === 'pending' || scan.status === 'processing'
-            ? 'Running'
-            : 'Completed',
+        status: mapScanStatus(scan.status),
+        statusMessage: scan.error_message || undefined,
         aiStatus: scan.ai_status,
       })))
       setFindings(backendFindings.map(mapBackendFinding))
@@ -1070,17 +1134,48 @@ function App() {
     },
   }), [sidebarCollapsed, scans, findings, preferences, dashboard, dataLoading, dataError, refreshData])
 
-  useEffect(() => localStorage.setItem('secure-code-preferences', JSON.stringify(preferences)), [preferences])
+  useEffect(() => {
+    const { defaultLanguage, theme, notifications } = preferences
+    localStorage.setItem('secure-code-preferences', JSON.stringify({ defaultLanguage, theme, notifications }))
+  }, [preferences])
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme
   }, [preferences.theme])
+
+  useEffect(() => {
+    const token = localStorage.getItem('secure-code-access-token')
+    if (!token) return
+    let active = true
+    void me()
+      .then(() => {
+        if (active) {
+          setAuthError('')
+          setAuthenticated(true)
+        }
+      })
+      .catch(() => {
+        setAccessToken(null)
+        if (active) {
+          setAuthError('Your saved session is invalid or expired. Please sign in again.')
+          setAuthenticated(false)
+        }
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!authenticated) return
     const refreshTimer = window.setTimeout(() => void refreshData(), 0)
 
     function onExpired() {
+      setAccessToken(null)
       setAuthenticated(false)
+      setAuthError('Your session has expired. Please sign in again.')
       setScans([])
       setFindings([])
       setDashboard(null)
@@ -1089,6 +1184,7 @@ function App() {
 
     function onLogout() {
       setAuthenticated(false)
+      setAuthError('')
       setScans([])
       setFindings([])
       setDashboard(null)
@@ -1119,8 +1215,11 @@ function App() {
   }, [authenticated, refreshData])
 
   const dismissToast = (id: number) => setToasts((current) => current.filter((toast) => toast.id !== id))
+  if (authChecking) {
+    return <div className="app-shell" role="status" style={{ display: 'grid', placeItems: 'center' }}>Validating your session…</div>
+  }
   if (!authenticated) {
-    return <AuthGate onAuthenticated={() => setAuthenticated(true)} />
+    return <AuthGate initialError={authError} onAuthenticated={() => { setAuthError(''); setAuthenticated(true) }} />
   }
   return (
     <AppContext.Provider value={contextValue}>

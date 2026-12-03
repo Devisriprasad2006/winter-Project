@@ -3,6 +3,7 @@ pydantic==2.14.4
 python-dotenv==1.0.1
 uvicorn[standard]==0.55.0
 sqlalchemy==2.0.44
+psycopg[binary]==3.2.10
 alembic==1.17.2
 python-jose[cryptography]==3.5.0
 passlib[argon2]==1.7.4

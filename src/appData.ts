@@ -1,7 +1,7 @@
 export const severities = ['Critical', 'High', 'Medium', 'Low'] as const
 
 export type Severity = (typeof severities)[number]
-export type ScanStatus = 'Completed' | 'Running' | 'Failed'
+export type ScanStatus = 'Pending' | 'Processing' | 'Completed' | 'Partially completed' | 'Failed' | 'Unknown'
 
 export interface Finding {
   id: string
@@ -27,6 +27,7 @@ export interface ScanRecord {
   date: string
   score: number
   status: ScanStatus
+  statusMessage?: string
   aiStatus?: 'processing' | 'completed' | 'unavailable' | 'failed'
 }
 

@@ -34,6 +34,7 @@ def report_preview(scan_id: str, db: Session = Depends(get_db), current_user: Us
         "status": scan.status,
         "created_at": scan.created_at,
         "risk_score": scan.risk_score,
+        "total_findings": len(findings),
         "findings": [
             {
                 "id": item.id,
@@ -42,7 +43,9 @@ def report_preview(scan_id: str, db: Session = Depends(get_db), current_user: Us
                 "file": item.file_name,
                 "line": item.line_number,
                 "description": item.description,
+                "scanner_source": item.scanner_source,
                 "recommendation": item.recommendation.secure_recommendation if item.recommendation else None,
+                "ai_generated": item.recommendation.ai_generated if item.recommendation else False,
             }
             for item in findings
         ],
@@ -64,6 +67,7 @@ def download_report(scan_id: str, db: Session = Depends(get_db), current_user: U
         Paragraph(f"Language: {escape(scan.programming_language)}", styles["Normal"]),
         Paragraph(f"Status: {escape(scan.status)}", styles["Normal"]),
         Paragraph(f"Estimated risk score: {scan.risk_score}/100", styles["Normal"]),
+        Paragraph(f"Total vulnerabilities: {len(scan.vulnerabilities)}", styles["Normal"]),
         Spacer(1, 12),
     ]
     counts = Counter(finding.severity.lower() for finding in scan.vulnerabilities)
@@ -82,7 +86,14 @@ def download_report(scan_id: str, db: Session = Depends(get_db), current_user: U
                 Paragraph(f"{escape(finding.severity)} - {escape(finding.vulnerability_type)}", styles["Heading3"]),
                 Paragraph(f"Location: {escape(finding.file_name)}:{finding.line_number}", styles["Normal"]),
                 Paragraph(f"Rule: {escape(finding.rule_id)}", styles["Normal"]),
+                Paragraph(f"Scanner: {escape(finding.scanner_source)}", styles["Normal"]),
                 Paragraph(escape(finding.description), styles["Normal"]),
+                Paragraph(
+                    "AI-generated recommendation"
+                    if finding.recommendation and finding.recommendation.ai_generated
+                    else "Fallback recommendation",
+                    styles["Normal"],
+                ),
                 Paragraph(
                     escape(
                         finding.recommendation.secure_recommendation

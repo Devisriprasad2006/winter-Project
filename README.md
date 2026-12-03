@@ -43,6 +43,7 @@ Start both processes:
 Or start separately:
 
 ```powershell
+python -m alembic upgrade head
 python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 npm run dev
 ```
@@ -69,6 +70,36 @@ Copy `.env.example` to `.env`. Important variables:
 - `VITE_API_BASE_URL`: frontend backend URL
 
 In production, set `APP_ENV=production`, a real PostgreSQL URL, a strong JWT secret, and explicit frontend origins. API documentation is disabled in production.
+
+For PostgreSQL, use a SQLAlchemy URL such as
+`postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE`; the PostgreSQL driver is included in
+`requirements.txt`. Keep credentials in the untracked `.env`, not in source control.
+
+## Database migrations
+
+The Windows `start-dev.ps1` script applies Alembic migrations before starting the API. To manage
+migrations manually:
+
+```powershell
+python -m alembic upgrade head
+python -m alembic current
+```
+
+The initial migration creates missing tables and adds AI metadata columns without dropping
+existing tables or data. It can register an already initialized SQLite database and preserve its
+records.
+
+## Ollama
+
+For local Ollama, install Ollama, start its service, and pull a model:
+
+```powershell
+ollama pull qwen2.5-coder:7b
+```
+
+Set `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://127.0.0.1:11434`, and
+`OLLAMA_MODEL=qwen2.5-coder:7b` in `.env`. Local inference does not need an API key. For
+Ollama Cloud, configure its `/v1` endpoint and put the Cloud key in `OLLAMA_API_KEY`.
 
 ## API
 
@@ -102,6 +133,8 @@ The estimated risk score is the sum of finding weights: Critical=25, High=15, Me
 - Uploaded code is never executed.
 - Scanner workloads use a temporary directory and execution timeout.
 - Custom findings are potential findings until confirmed by a scanner or human review.
+- Custom rules use source-line patterns rather than whole-program data-flow analysis. They can miss
+  vulnerabilities expressed indirectly and can flag safe-looking patterns; review each finding.
 - LLM output is not authoritative and cannot invent or change scanner findings.
 - Semgrep, Bandit, or Ollama absence is reported rather than silently claiming a clean or explained result.
 - Production deployments should run scanners in isolated containers with restricted network/filesystem access.
@@ -114,6 +147,9 @@ python -m pytest backend\tests -q
 npm run lint
 npm run build
 ```
+
+GitHub Actions runs backend tests and database migrations, as well as frontend lint and production
+build checks.
 
 ## Docker
 

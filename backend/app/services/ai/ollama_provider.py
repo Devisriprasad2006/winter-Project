@@ -27,14 +27,15 @@ class OllamaCloudProvider(AIProvider):
             "messages": messages,
             "stream": False,
         }
-        if response_format == "json":
-            payload["response_format"] = {"type": "json_object"}
-
-        body = json.dumps(payload).encode("utf-8")
         if self.base_url.endswith("/v1"):
             endpoint = f"{self.base_url}/chat/completions"
+            if response_format == "json":
+                payload["response_format"] = {"type": "json_object"}
         else:
             endpoint = f"{self.base_url.rstrip('/')}/api/chat"
+            if response_format == "json":
+                payload["format"] = "json"
+        body = json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -50,6 +51,8 @@ class OllamaCloudProvider(AIProvider):
         except HTTPError as exc:
             if exc.code in (401, 403):
                 raise OllamaProviderError("Ollama Cloud rejected the configured API key") from exc
+            if exc.code == 404:
+                raise OllamaProviderError("Ollama model or endpoint was not found") from exc
             raise OllamaProviderError(f"Ollama Cloud request failed with HTTP {exc.code}") from exc
         except (URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise OllamaProviderError("Ollama Cloud is unavailable or the response was invalid") from exc

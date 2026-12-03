@@ -8,6 +8,11 @@ if (-not (Test-Path ".env")) {
     Write-Warning ".env not found. Copying .env.example to .env."
     Copy-Item ".env.example" ".env"
 }
+Write-Host "Applying database migrations..."
+& ".\.venv\Scripts\python.exe" -m alembic upgrade head
+if ($LASTEXITCODE -ne 0) {
+    throw "Database migrations failed."
+}
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     throw "Node.js is required but was not found in PATH."
 }
