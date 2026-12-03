@@ -146,23 +146,30 @@ def _custom_findings(language: str, source: str, filename: str) -> list[dict[str
                 matches.append(checks[10])
 
         for rule_id, vulnerability_type, severity, description in matches:
-                findings.append({
-                    "rule_id": rule_id,
-                    "vulnerability_type": vulnerability_type,
-                    "severity": severity,
-                    "file_name": filename,
-                    "line_number": line_number,
-                    "code_snippet": _snippet(lines, line_number),
-                    "description": description,
-                    "scanner_source": "custom",
-                    "status": "potential",
-                })
+            findings.append({
+                "rule_id": rule_id,
+                "vulnerability_type": vulnerability_type,
+                "severity": severity,
+                "file_name": filename,
+                "line_number": line_number,
+                "code_snippet": _snippet(lines, line_number),
+                "description": description,
+                "scanner_source": "custom",
+                "status": "potential",
+            })
     return findings
 
 
 def _deduplicate(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     unique: list[dict[str, Any]] = []
     positions: dict[tuple[str, str, int], dict[str, Any]] = {}
+    severity_rank = {
+        "informational": 0,
+        "low": 1,
+        "medium": 2,
+        "high": 3,
+        "critical": 4,
+    }
     for finding in findings:
         key = (
             str(finding["vulnerability_type"]).lower(),
@@ -174,6 +181,12 @@ def _deduplicate(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
             sources = {part.strip() for part in existing["scanner_source"].split("+")}
             sources.update(part.strip() for part in finding["scanner_source"].split("+"))
             existing["scanner_source"] = "+".join(sorted(sources))
+            if severity_rank.get(str(finding["severity"]).lower(), 0) > severity_rank.get(
+                str(existing["severity"]).lower(), 0
+            ):
+                existing["severity"] = finding["severity"]
+            if finding.get("status") == "confirmed":
+                existing["status"] = "confirmed"
             continue
         positions[key] = finding
         unique.append(finding)
@@ -182,6 +195,10 @@ def _deduplicate(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def scan_source(source: str, language: str, filename: str, timeout: int = 120) -> dict[str, Any]:
     language = language.lower()
+    filename = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
+    if not filename or filename in {".", ".."}:
+        extension = "py" if language == "python" else "java"
+        filename = f"source.{extension}"
     findings: list[dict[str, Any]] = []
     warnings: list[str] = []
 
@@ -196,26 +213,60 @@ def scan_source(source: str, language: str, filename: str, timeout: int = 120) -
             try:
                 command = [semgrep, "scan", "--json", "--quiet", "--config", "auto", str(path)]
                 result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
-                if result.returncode in (0, 1):
-                    payload = json.loads(result.stdout or "{}")
-                    for item in payload.get("results", []):
-                        extra = item.get("extra", {})
-                        severity_map = {"ERROR": "High", "WARNING": "Medium", "INFO": "Low"}
-                        findings.append({
-                            "rule_id": item.get("check_id", "semgrep-unknown"),
-                            "vulnerability_type": extra.get("metadata", {}).get("category", "Potential Vulnerability"),
-                            "severity": severity_map.get(extra.get("severity", "").upper(), "Medium"),
-                            "file_name": filename,
-                            "line_number": int(item.get("start", {}).get("line", 1)),
-                            "code_snippet": item.get("extra", {}).get("lines", "")[:500],
-                            "description": extra.get("message", "Semgrep identified a potential issue."),
-                            "scanner_source": "semgrep",
-                            "status": "potential",
-                        })
-                else:
+                payload = json.loads(result.stdout or "{}")
+                if result.returncode not in (0, 1):
                     warnings.append("Semgrep failed to complete; custom checks and available results were preserved.")
-            except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError):
-                warnings.append("Semgrep timed out or could not be started.")
+                results = payload.get("results") if isinstance(payload, dict) else None
+                if not isinstance(results, list):
+                    warnings.append("Semgrep returned malformed results; custom findings were preserved.")
+                    results = []
+                severity_map = {
+                    "CRITICAL": "Critical",
+                    "HIGH": "High",
+                    "ERROR": "High",
+                    "MEDIUM": "Medium",
+                    "WARNING": "Medium",
+                    "LOW": "Low",
+                    "INFO": "Low",
+                }
+                for item in results:
+                    if not isinstance(item, dict):
+                        warnings.append("Semgrep returned a malformed finding; valid findings were preserved.")
+                        continue
+                    extra = item.get("extra", {})
+                    if not isinstance(extra, dict):
+                        warnings.append("Semgrep returned a malformed finding; valid findings were preserved.")
+                        continue
+                    try:
+                        line_number = int(item.get("start", {}).get("line", 1))
+                    except (AttributeError, TypeError, ValueError):
+                        warnings.append("Semgrep returned a finding with an invalid line number.")
+                        continue
+                    metadata = extra.get("metadata")
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+                    severity = extra.get("severity")
+                    finding_lines = extra.get("lines")
+                    findings.append({
+                        "rule_id": str(item.get("check_id") or "semgrep-unknown"),
+                        "vulnerability_type": str(metadata.get("category") or "Potential Vulnerability"),
+                        "severity": severity_map.get(
+                            severity.upper() if isinstance(severity, str) else "",
+                            "Medium",
+                        ),
+                        "file_name": filename,
+                        "line_number": line_number,
+                        "code_snippet": finding_lines[:500] if isinstance(finding_lines, str) else "",
+                        "description": str(extra.get("message") or "Semgrep identified a potential issue."),
+                        "scanner_source": "semgrep",
+                        "status": "potential",
+                    })
+            except subprocess.TimeoutExpired:
+                warnings.append("Semgrep timed out; custom findings were preserved.")
+            except OSError:
+                warnings.append("Semgrep could not be started; custom findings were preserved.")
+            except json.JSONDecodeError:
+                warnings.append("Semgrep returned invalid JSON; custom findings were preserved.")
         else:
             warnings.append("Semgrep is not installed; only custom rules were used.")
 
@@ -232,20 +283,41 @@ def scan_source(source: str, language: str, filename: str, timeout: int = 120) -
                     )
                     payload = json.loads(result.stdout or "{}")
                     severity_map = {"HIGH": "High", "MEDIUM": "Medium", "LOW": "Low", "UNDEFINED": "Informational"}
-                    for item in payload.get("results", []):
+                    results = payload.get("results") if isinstance(payload, dict) else None
+                    if not isinstance(results, list):
+                        warnings.append("Bandit returned malformed results; custom findings were preserved.")
+                        results = []
+                    if result.returncode not in (0, 1):
+                        warnings.append("Bandit failed to complete; custom findings and available results were preserved.")
+                    for item in results:
+                        if not isinstance(item, dict):
+                            warnings.append("Bandit returned a malformed finding; valid findings were preserved.")
+                            continue
+                        try:
+                            line_number = int(item.get("line_number", 1))
+                        except (TypeError, ValueError):
+                            warnings.append("Bandit returned a finding with an invalid line number.")
+                            continue
                         findings.append({
                             "rule_id": item.get("test_id", "bandit-unknown"),
-                            "vulnerability_type": item.get("issue_text", "Potential Vulnerability"),
-                            "severity": severity_map.get(str(item.get("issue_severity", "MEDIUM")).upper(), "Medium"),
+                            "vulnerability_type": str(item.get("issue_text") or "Potential Vulnerability"),
+                            "severity": severity_map.get(
+                                str(item.get("issue_severity") or "MEDIUM").upper(),
+                                "Medium",
+                            ),
                             "file_name": filename,
-                            "line_number": int(item.get("line_number", 1)),
-                            "code_snippet": item.get("code", "")[:500],
-                            "description": item.get("issue_text", "Bandit identified a potential issue."),
+                            "line_number": line_number,
+                            "code_snippet": str(item.get("code") or "")[:500],
+                            "description": str(item.get("issue_text") or "Bandit identified a potential issue."),
                             "scanner_source": "bandit",
                             "status": "confirmed",
                         })
-                except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError):
-                    warnings.append("Bandit timed out or could not be started.")
+                except subprocess.TimeoutExpired:
+                    warnings.append("Bandit timed out; custom findings were preserved.")
+                except OSError:
+                    warnings.append("Bandit could not be started; custom findings were preserved.")
+                except json.JSONDecodeError:
+                    warnings.append("Bandit returned invalid JSON; custom findings were preserved.")
             else:
                 warnings.append("Bandit is not installed; only custom rules were used.")
 

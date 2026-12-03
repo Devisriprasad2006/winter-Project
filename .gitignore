@@ -16,6 +16,9 @@ venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.playwright-e2e.sqlite*
+playwright-report/
+test-results/
 .env
 .env.*
 !.env.example

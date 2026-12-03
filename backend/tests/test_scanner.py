@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 from backend.app.scanner.scanner_manager import (
     _custom_findings,
@@ -15,6 +16,17 @@ def test_python_custom_scanner_detects_known_patterns() -> None:
     assert "Command Injection" in types
     assert "Hardcoded Credentials" in types
     assert all(finding["line_number"] >= 1 for finding in result["findings"])
+
+
+def test_python_sql_injection_weak_crypto_and_deserialization_patterns() -> None:
+    source = (
+        'cursor.execute("SELECT * FROM users WHERE name = " + user_input)\n'
+        "hashlib.md5(value)\n"
+        "pickle.loads(payload)\n"
+    )
+    findings = _custom_findings("python", source, "dangerous.py")
+    assert {item["rule_id"] for item in findings} == {"B608", "B303", "B301"}
+    assert [item["line_number"] for item in findings] == [1, 2, 3]
 
 
 def test_java_custom_scanner_detects_sql_and_secret_patterns() -> None:
@@ -73,6 +85,67 @@ def test_deduplication_merges_scanner_provenance() -> None:
     result = _deduplicate([finding, duplicate])
     assert len(result) == 1
     assert result[0]["scanner_source"] == "bandit+custom"
+    assert result[0]["status"] == "confirmed"
+
+
+def test_deduplication_keeps_the_highest_reported_severity() -> None:
+    first = {
+        "rule_id": "custom-rule",
+        "vulnerability_type": "Path Traversal",
+        "severity": "Medium",
+        "file_name": "sample.py",
+        "line_number": 3,
+        "code_snippet": "open(user_path)",
+        "description": "Potential path traversal",
+        "scanner_source": "custom",
+        "status": "potential",
+    }
+    duplicate = {**first, "severity": "High", "scanner_source": "semgrep"}
+    result = _deduplicate([first, duplicate])
+    assert len(result) == 1
+    assert result[0]["severity"] == "High"
+    assert result[0]["scanner_source"] == "custom+semgrep"
+
+
+def test_semgrep_preserves_explicit_critical_severity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("backend.app.scanner.scanner_manager.shutil.which", lambda tool: tool)
+
+    def critical_result(*args: object, **kwargs: object) -> SimpleNamespace:
+        executable = args[0][0]
+        if executable == "semgrep":
+            return SimpleNamespace(
+                returncode=1,
+                stdout='{"results":[{"check_id":"test-rule","extra":{"severity":"CRITICAL","metadata":{},"lines":"dangerous()"},"start":{"line":1}}]}',
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout='{"results":[]}', stderr="")
+
+    monkeypatch.setattr("backend.app.scanner.scanner_manager.subprocess.run", critical_result)
+    result = scan_source("dangerous()\n", "python", "source.py", timeout=1)
+    assert any(item["severity"] == "Critical" for item in result["findings"])
+
+
+def test_scanner_reports_malformed_external_output_as_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("backend.app.scanner.scanner_manager.shutil.which", lambda tool: tool)
+
+    def malformed_output(*args: object, **kwargs: object) -> SimpleNamespace:
+        executable = args[0][0]
+        if executable == "semgrep":
+            return SimpleNamespace(returncode=0, stdout='{"unexpected":[]}', stderr="")
+        return SimpleNamespace(
+            returncode=0,
+            stdout='{"results":[{"issue_severity":"HIGH","line_number":"invalid"}]}',
+            stderr="",
+        )
+
+    monkeypatch.setattr("backend.app.scanner.scanner_manager.subprocess.run", malformed_output)
+    result = scan_source("password = 'secret-value'\n", "python", "source.py", timeout=1)
+    assert result["status"] == "partially_completed"
+    assert any("Semgrep returned malformed results" in warning for warning in result["warnings"])
+    assert any("invalid line number" in warning for warning in result["warnings"])
+    assert result["findings"][0]["rule_id"] == "B105"
 
 
 def test_python_secret_rule_avoids_nonliteral_assignments() -> None:

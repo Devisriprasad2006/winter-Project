@@ -1,5 +1,8 @@
 import json
+from urllib.error import HTTPError, URLError
 from unittest.mock import patch
+
+import pytest
 
 from backend.app.core.config import Settings
 from backend.app.services.ai.ollama_provider import OllamaCloudProvider, OllamaProviderError
@@ -76,3 +79,53 @@ def test_mocked_local_ollama_uses_native_json_format_without_api_key() -> None:
         side_effect=fake_urlopen,
     ):
         assert provider.generate([{"role": "user", "content": "test"}], "json") == '{"summary":"ok"}'
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_message"),
+    [
+        (HTTPError("https://ollama.com/v1/chat/completions", 401, "unauthorized", None, None), "rejected"),
+        (HTTPError("https://ollama.com/v1/chat/completions", 404, "missing model", None, None), "not found"),
+        (URLError(TimeoutError("timed out")), "unavailable or the response was invalid"),
+    ],
+)
+def test_cloud_errors_are_actionable_without_exposing_credentials(
+    error: Exception,
+    expected_message: str,
+) -> None:
+    api_key = "test-only-private-key"
+    provider = OllamaCloudProvider(Settings(
+        ollama_base_url="https://ollama.com/v1",
+        ollama_api_key=api_key,
+    ))
+    with patch(
+        "backend.app.services.ai.ollama_provider.request.urlopen",
+        side_effect=error,
+    ), pytest.raises(OllamaProviderError) as raised:
+        provider.generate([{"role": "user", "content": "test"}])
+
+    assert expected_message in str(raised.value)
+    assert api_key not in str(raised.value)
+
+
+def test_invalid_cloud_json_is_reported_as_provider_error() -> None:
+    provider = OllamaCloudProvider(Settings(
+        ollama_base_url="https://ollama.com/v1",
+        ollama_api_key="test-only-private-key",
+    ))
+
+    class InvalidJsonResponse:
+        def __enter__(self) -> "InvalidJsonResponse":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b"not-json"
+
+    with patch(
+        "backend.app.services.ai.ollama_provider.request.urlopen",
+        return_value=InvalidJsonResponse(),
+    ), pytest.raises(OllamaProviderError, match="unavailable or the response was invalid"):
+        provider.generate([{"role": "user", "content": "test"}])

@@ -31,7 +31,7 @@ py -3.13 -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
-npm install
+npm ci
 ```
 
 Start both processes:
@@ -52,6 +52,9 @@ npm run dev
 - Swagger: `http://127.0.0.1:8000/docs`
 - Health: `http://127.0.0.1:8000/health`
 
+Both health endpoints verify database connectivity and return HTTP 503 when the database is
+unavailable; they are readiness checks rather than process-only liveness checks.
+
 ## Configuration
 
 Copy `.env.example` to `.env`. Important variables:
@@ -68,8 +71,10 @@ Copy `.env.example` to `.env`. Important variables:
 - `OLLAMA_API_KEY`: server-side Ollama Cloud API key; never put it in `VITE_*` variables
 - `OLLAMA_TIMEOUT_SECONDS`
 - `VITE_API_BASE_URL`: frontend backend URL
+- `MAX_UPLOAD_SIZE`: maximum combined source bytes accepted per scan (default 10 MiB)
 
 In production, set `APP_ENV=production`, a real PostgreSQL URL, a strong JWT secret, and explicit frontend origins. API documentation is disabled in production.
+Production startup rejects the development JWT secret and SQLite database configuration.
 
 For PostgreSQL, use a SQLAlchemy URL such as
 `postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE`; the PostgreSQL driver is included in
@@ -87,7 +92,8 @@ python -m alembic current
 
 The initial migration creates missing tables and adds AI metadata columns without dropping
 existing tables or data. It can register an already initialized SQLite database and preserve its
-records.
+records. The baseline migration intentionally refuses automatic downgrade because it cannot know
+which tables predated Alembic; restore a verified backup or add a forward migration instead.
 
 ## Ollama
 
@@ -99,7 +105,11 @@ ollama pull qwen2.5-coder:7b
 
 Set `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://127.0.0.1:11434`, and
 `OLLAMA_MODEL=qwen2.5-coder:7b` in `.env`. Local inference does not need an API key. For
-Ollama Cloud, configure its `/v1` endpoint and put the Cloud key in `OLLAMA_API_KEY`.
+Ollama Cloud, configure `OLLAMA_BASE_URL=https://ollama.com/v1`, select the Cloud model, and
+put the key in `OLLAMA_API_KEY`. The key stays on the backend. The AI status endpoint reports
+configuration, not live model availability; actual requests can still fail if the service, model,
+or credentials are unavailable. Core scanning, findings, risk scores, dashboards, and PDF reports
+work with `LLM_PROVIDER=none`; AI explanations, reviews, and summaries need a responding provider.
 
 ## API
 
@@ -131,25 +141,38 @@ The estimated risk score is the sum of finding weights: Critical=25, High=15, Me
 ## Security and limitations
 
 - Uploaded code is never executed.
-- Scanner workloads use a temporary directory and execution timeout.
+- Scanner workloads use temporary directories that are cleaned up and per-tool execution timeouts.
+- Authentication is limited to 10 login attempts per minute and 5 registrations per minute per
+  client address. Scanning is limited to 10 requests per minute. The default limiter is in-memory
+  and is intended for a single backend instance; configure shared rate-limit storage before scaling
+  horizontally.
+- Full uploaded files are not retained, but finding snippets and scanner-derived metadata are saved
+  with each private scan in the configured database. Do not upload source you are not authorized
+  to share with this service.
 - Custom findings are potential findings until confirmed by a scanner or human review.
 - Custom rules use source-line patterns rather than whole-program data-flow analysis. They can miss
   vulnerabilities expressed indirectly and can flag safe-looking patterns; review each finding.
 - LLM output is not authoritative and cannot invent or change scanner findings.
 - Semgrep, Bandit, or Ollama absence is reported rather than silently claiming a clean or explained result.
 - Production deployments should run scanners in isolated containers with restricted network/filesystem access.
-- Source code is held only during request processing and is not persisted.
+- Missing external scanners make the scan explicitly partial; custom rules are not a substitute for
+  Semgrep or Bandit.
 
 ## Tests
 
 ```powershell
+python -m pip check
 python -m pytest backend\tests -q
 npm run lint
 npm run build
+npx playwright install chromium
+npm run e2e
 ```
 
-GitHub Actions runs backend tests and database migrations, as well as frontend lint and production
-build checks.
+The browser suite starts both services, uses an isolated temporary SQLite database, and removes it
+after the run. Playwright needs Chromium installed once. GitHub Actions runs dependency checks,
+Alembic migration checks, backend tests against PostgreSQL, frontend lint/build, and browser E2E
+workflows.
 
 ## Docker
 
@@ -157,4 +180,49 @@ build checks.
 docker compose up --build
 ```
 
-The Compose database is a local SQLite development volume. Use managed PostgreSQL and secrets for public deployment.
+The Compose setup uses a persistent local SQLite volume. Use managed PostgreSQL and secrets for
+public deployment.
+
+## Render backend deployment
+
+The root `render.yaml` defines a Python 3.13 web service and a managed PostgreSQL database.
+Review the selected Render plans and pricing before deploying; the database plan may incur charges.
+
+1. Connect this GitHub repository in Render and create a Blueprint from `render.yaml`.
+2. The Blueprint installs `requirements.txt`, creates a PostgreSQL database, and generates
+   `JWT_SECRET_KEY`; it does not put credentials in the repository.
+3. Before deployment, set `FRONTEND_URL` to the exact Vercel origin, for example
+   `https://your-project.vercel.app` (no path or trailing slash).
+4. The Render pre-deploy command runs `python -m alembic upgrade head` once for the deployment.
+   The web process starts with `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`.
+5. After deployment, open `https://<your-render-service>.onrender.com/health` and verify the
+   response is HTTP 200. Configure Ollama Cloud only if you intend to use AI features, using
+   `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=https://ollama.com/v1`, `OLLAMA_MODEL`, and the
+   server-side `OLLAMA_API_KEY`.
+
+Do not use SQLite for production data. Migrations are deployment-managed rather than run from every
+web worker startup, avoiding concurrent schema changes when instances restart.
+
+## Vercel frontend deployment
+
+1. Import the same GitHub repository into Vercel and use the repository root as the project root.
+2. Use `npm ci` for install, `npm run build` for build, and `dist` as the output directory.
+   The checked-in `vercel.json` sends client-side routes to `index.html` for refresh/navigation.
+3. Set the Vercel production environment variable `VITE_API_BASE_URL` to the Render service origin,
+   for example `https://your-service.onrender.com` (no `/api/v1` suffix).
+4. Deploy the frontend, then copy its exact production origin into Render's `FRONTEND_URL` and
+   redeploy the backend if needed.
+
+The production frontend refuses to start without `VITE_API_BASE_URL`; the local loopback default
+is used only in Vite development mode. Never put database credentials, JWT secrets, or Ollama keys
+in any `VITE_*` variable.
+
+## Deployment checklist
+
+- CI and local checks must pass before deployment; confirm GitHub Actions on the deployed commit.
+- Configure Render's PostgreSQL and generated JWT secret, then set the exact Vercel CORS origin.
+- Set Vercel's backend URL and verify registration, login, a source scan, scan history, report
+  preview, and PDF download against the deployed services.
+- Live PostgreSQL and Render/Vercel behavior cannot be validated until those accounts/services are
+  authorized and deployed. Ollama Cloud live verification also requires a privately configured
+  Cloud API key; no key is needed for ordinary CI or local tests.

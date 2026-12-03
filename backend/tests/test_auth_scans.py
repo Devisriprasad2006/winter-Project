@@ -1,22 +1,58 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
-from backend.app.database.connection import Base, engine, SessionLocal
-from backend.app.database.models import User
+from backend.app.api import scan_routes
+from backend.app.core.limits import limiter
+from backend.app.database.connection import Base, get_db
+from backend.app.database.models import Scan
 from backend.app.core.config import get_settings
-from sqlalchemy import delete
 from backend.app.main import app
 
-client = TestClient(app)
+
+@pytest.fixture
+def client(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("JWT_SECRET_KEY", "isolated-test-key-with-at-least-thirty-two-characters")
+    monkeypatch.setenv("LLM_PROVIDER", "none")
+    test_engine = create_engine(
+        f"sqlite:///{(tmp_path / 'test.sqlite').as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=test_engine)
+    test_session_factory = sessionmaker(bind=test_engine, autoflush=False, expire_on_commit=False)
+
+    def override_get_db():
+        with test_session_factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    monkeypatch.setattr(scan_routes, "get_session_factory", lambda: test_session_factory)
+    app.state.test_session_factory = test_session_factory
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+    del app.state.test_session_factory
+    test_engine.dispose()
 
 
-def setup_module() -> None:
-    Base.metadata.create_all(bind=engine)
+def _authenticated_headers(client: TestClient, email: str) -> dict[str, str]:
+    password = "A-secure-password-123"
+    registration = client.post(
+        "/api/v1/auth/register",
+        json={"name": "Workflow User", "email": email, "password": password},
+    )
+    assert registration.status_code == 201
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert login.status_code == 200
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
-def test_register_login_and_current_user() -> None:
+def test_register_login_and_current_user(client: TestClient) -> None:
     email = "phase2-test@example.com"
     registration = client.post(
         "/api/v1/auth/register",
@@ -34,19 +70,20 @@ def test_register_login_and_current_user() -> None:
     assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
 
 
-def test_register_duplicate_email() -> None:
+def test_register_duplicate_email(client: TestClient) -> None:
     payload = {"name": "Duplicate", "email": "duplicate-final@example.com", "password": "A-secure-password-123"}
-    with SessionLocal() as db:
-        db.execute(delete(User).where(User.email == payload["email"]))
-        db.commit()
     first = client.post("/api/v1/auth/register", json=payload)
     second = client.post("/api/v1/auth/register", json=payload)
     assert first.status_code == 201
     assert second.status_code == 409
 
 
-def test_invalid_and_expired_tokens_are_rejected() -> None:
+def test_invalid_and_expired_tokens_are_rejected(client: TestClient) -> None:
     assert client.get("/api/v1/auth/me").status_code == 401
+    assert client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobody@example.com", "password": "wrong-password"},
+    ).status_code == 401
     settings = get_settings()
     expired = jwt.encode(
         {"sub": "deleted-user", "exp": datetime.now(timezone.utc) - timedelta(minutes=1)},
@@ -59,7 +96,7 @@ def test_invalid_and_expired_tokens_are_rejected() -> None:
     ).status_code == 401
 
 
-def test_profile_name_update_persists() -> None:
+def test_profile_name_update_persists(client: TestClient) -> None:
     email = "profile-update@example.com"
     payload = {"name": "Initial Name", "email": email, "password": "A-secure-password-123"}
     registration = client.post("/api/v1/auth/register", json=payload)
@@ -74,7 +111,7 @@ def test_profile_name_update_persists() -> None:
     assert client.get("/api/v1/auth/me", headers=headers).json()["name"] == "Updated Name"
 
 
-def test_direct_python_scan_and_status() -> None:
+def test_direct_python_scan_and_status(client: TestClient) -> None:
     login = client.post(
         "/api/v1/auth/login",
         json={"email": "phase2-test@example.com", "password": "A-secure-password-123"},
@@ -107,9 +144,14 @@ def test_direct_python_scan_and_status() -> None:
     dashboard = client.get("/api/v1/dashboard", headers=headers)
     assert dashboard.status_code == 200
     assert dashboard.json()["total_scans"] >= 1
+    with client.app.state.test_session_factory() as db:
+        persisted = db.scalar(select(Scan).where(Scan.id == scan_id))
+        assert persisted is not None
+        assert persisted.user_id
+        assert persisted.risk_score >= 0
 
 
-def test_multiple_file_upload_scan() -> None:
+def test_multiple_file_upload_scan(client: TestClient) -> None:
     login = client.post(
         "/api/v1/auth/login",
         json={"email": "phase2-test@example.com", "password": "A-secure-password-123"},
@@ -144,7 +186,116 @@ def test_multiple_file_upload_scan() -> None:
     assert {finding["file_name"] for finding in findings} == {"first.py", "second.py"}
 
 
-def test_findings_list_is_user_scoped_and_status_update_works() -> None:
+def test_java_source_scan_persists_findings_and_risk_score(client: TestClient) -> None:
+    headers = _authenticated_headers(client, "java-owner@example.com")
+    response = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={
+            "language": "java",
+            "filename": r"..\src\Controller.java",
+            "code": 'class Controller { String password = "hardcoded"; }\n',
+        },
+    )
+    assert response.status_code == 202
+    assert response.json()["filename"] == "Controller.java"
+    results = client.get(f"/api/v1/scans/{response.json()['id']}/results", headers=headers)
+    assert results.status_code == 200
+    scan_record = results.json()["scan"]
+    findings = results.json()["findings"]
+    assert scan_record["risk_score"] > 0
+    assert any(
+        item["file_name"] == "Controller.java"
+        and item["line_number"] == 1
+        and item["vulnerability_type"] == "Hardcoded Credentials"
+        for item in findings
+    )
+
+
+def test_upload_filename_is_sanitized_and_source_is_not_executed(client: TestClient, tmp_path) -> None:
+    headers = _authenticated_headers(client, "filename-owner@example.com")
+    marker = tmp_path / "source-executed.marker"
+    source = f"from pathlib import Path\npassword = 'test-secret-value'\nPath({str(marker)!r}).write_text('executed')\n"
+    scan = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": source, "filename": r"..\..\unsafe.py"},
+    )
+    assert scan.status_code == 202
+    assert scan.json()["filename"] == "unsafe.py"
+    results = client.get(f"/api/v1/scans/{scan.json()['id']}/results", headers=headers)
+    assert results.status_code == 200
+    assert results.json()["findings"]
+    assert all(item["file_name"] == "unsafe.py" for item in results.json()["findings"])
+    assert not marker.exists()
+
+
+def test_scan_rejects_oversize_content_and_too_many_files(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = _authenticated_headers(client, "limits-owner@example.com")
+    monkeypatch.setenv("MAX_UPLOAD_SIZE", "1024")
+    too_large = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": "x" * 1025},
+    )
+    assert too_large.status_code == 413
+
+    files = [("files", (f"file-{index}.py", b"x", "text/x-python")) for index in range(21)]
+    too_many = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": ""},
+        files=files,
+    )
+    assert too_many.status_code == 413
+
+
+def test_scan_rejects_unsupported_extensions_empty_and_non_utf8_files(client: TestClient) -> None:
+    headers = _authenticated_headers(client, "file-validation@example.com")
+    unsupported = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": ""},
+        files=[("files", ("source.txt", b"print('hello')", "text/plain"))],
+    )
+    empty = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": ""},
+        files=[("files", ("empty.py", b"", "text/x-python"))],
+    )
+    non_utf8 = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": ""},
+        files=[("files", ("invalid.py", b"\xff\xfe", "text/x-python"))],
+    )
+    assert unsupported.status_code == 400
+    assert empty.status_code == 400
+    assert non_utf8.status_code == 400
+
+
+def test_login_rate_limit_returns_too_many_requests(client: TestClient) -> None:
+    was_enabled = limiter.enabled
+    limiter.enabled = True
+    try:
+        responses = [
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "rate-limit@example.com", "password": "not-a-valid-account"},
+            )
+            for _ in range(11)
+        ]
+    finally:
+        limiter.enabled = was_enabled
+    assert [response.status_code for response in responses[:10]] == [401] * 10
+    assert responses[10].status_code == 429
+
+
+def test_findings_list_is_user_scoped_and_status_update_works(client: TestClient) -> None:
     owner_email = "finding-owner@example.com"
     owner_payload = {"name": "Owner", "email": owner_email, "password": "A-secure-password-123"}
     owner_registration = client.post("/api/v1/auth/register", json=owner_payload)
@@ -198,7 +349,7 @@ def test_findings_list_is_user_scoped_and_status_update_works() -> None:
     ).status_code == 404
 
 
-def test_pdf_report_contains_valid_pdf_bytes_and_is_owner_scoped() -> None:
+def test_pdf_report_contains_valid_pdf_bytes_and_is_owner_scoped(client: TestClient) -> None:
     email = "report-owner@example.com"
     password = "A-secure-password-123"
     registration = client.post(
@@ -237,3 +388,27 @@ def test_pdf_report_contains_valid_pdf_bytes_and_is_owner_scoped() -> None:
     other_login = client.post("/api/v1/auth/login", json={"email": other_email, "password": password})
     other_headers = {"Authorization": f"Bearer {other_login.json()['access_token']}"}
     assert client.get(f"/api/v1/reports/{scan_id}/download", headers=other_headers).status_code == 404
+
+
+def test_ai_disabled_status_and_fallback_keep_static_scanning_available(client: TestClient) -> None:
+    headers = _authenticated_headers(client, "ai-disabled@example.com")
+    status_response = client.get("/api/v1/ai/status", headers=headers)
+    assert status_response.status_code == 200
+    assert status_response.json()["status"] == "disabled"
+    assert status_response.json()["configured"] is False
+
+    scan = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": "password = 'test-secret-value'\n"},
+    )
+    assert scan.status_code == 202
+    results = client.get(f"/api/v1/scans/{scan.json()['id']}/results", headers=headers)
+    finding = results.json()["findings"][0]
+    assert finding["recommendation"]["ai_generated"] is False
+    assert finding["recommendation"]["secure_recommendation"]
+    explanation = client.post(
+        f"/api/v1/ai/findings/{finding['id']}/explain",
+        headers=headers,
+    )
+    assert explanation.status_code == 503

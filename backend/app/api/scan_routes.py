@@ -1,12 +1,14 @@
+import logging
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
 from backend.app.core.security import get_current_user
+from backend.app.core.limits import limiter
 from backend.app.database.connection import get_db, get_session_factory
 from backend.app.database.models import Recommendation, Scan, User, Vulnerability
 from backend.app.database.schemas import ScanResponse, VulnerabilityResponse
@@ -20,6 +22,14 @@ from backend.app.services.risk_service import RISK_FORMULA, calculate_risk_score
 
 router = APIRouter(prefix="/scans", tags=["Scans"])
 SUPPORTED = {"java": ".java", "python": ".py"}
+MAX_SOURCE_FILES = 20
+logger = logging.getLogger(__name__)
+
+
+def _safe_filename(filename: str | None, fallback: str) -> str:
+    basename = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    basename = "".join(character for character in basename if character.isprintable()).strip()
+    return (basename or fallback)[:255]
 
 
 def _owned_scan(db: Session, scan_id: str, user: User) -> Scan:
@@ -113,9 +123,15 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
         db.commit()
     except Exception as exc:
         db.rollback()
+        logger.error(
+            "Scan processing failed for scan_id=%s (error_type=%s)",
+            scan_id,
+            type(exc).__name__,
+        )
         scan = db.get(Scan, scan_id)
         if scan is not None:
             scan.status = "failed"
+            scan.ai_status = "failed"
             scan.error_message = "Static analysis failed to complete"
             scan.completed_at = datetime.utcnow()
             db.commit()
@@ -124,7 +140,9 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
 
 
 @router.post("", response_model=ScanResponse, status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit("10/minute")
 async def start_scan(
+    request: Request,
     background_tasks: BackgroundTasks,
     language: str = Form(...),
     code: str = Form(""),
@@ -137,10 +155,14 @@ async def start_scan(
     if normalized_language not in SUPPORTED:
         raise HTTPException(status_code=400, detail="Only Java and Python scans are currently supported")
 
+    if len(files) > MAX_SOURCE_FILES:
+        raise HTTPException(status_code=413, detail=f"A scan can contain at most {MAX_SOURCE_FILES} files")
+
     source_items: list[dict[str, str]] = []
     settings = get_settings()
+    total_bytes = 0
     for file in files:
-        safe_filename = Path(file.filename or "uploaded-source").name
+        safe_filename = _safe_filename(file.filename, "uploaded-source")
         extension = Path(safe_filename).suffix.lower()
         if extension != SUPPORTED[normalized_language]:
             raise HTTPException(status_code=400, detail=f"File must use the {SUPPORTED[normalized_language]} extension")
@@ -149,6 +171,9 @@ async def start_scan(
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
         if len(content) > settings.max_upload_size:
             raise HTTPException(status_code=413, detail="Uploaded file exceeds the size limit")
+        total_bytes += len(content)
+        if total_bytes > settings.max_upload_size:
+            raise HTTPException(status_code=413, detail="Combined source content exceeds the scan size limit")
         try:
             source = content.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -156,7 +181,11 @@ async def start_scan(
         source_items.append({"filename": safe_filename, "source": source})
 
     if code.strip():
-        safe_filename = Path(filename).name or "pasted-source"
+        safe_filename = _safe_filename(filename, "pasted-source")
+        code_bytes = len(code.encode("utf-8"))
+        total_bytes += code_bytes
+        if total_bytes > settings.max_upload_size:
+            raise HTTPException(status_code=413, detail="Combined source content exceeds the scan size limit")
         if normalized_language == "java" and not safe_filename.lower().endswith(".java"):
             safe_filename = f"{safe_filename}.java"
         if normalized_language == "python" and not safe_filename.lower().endswith(".py"):

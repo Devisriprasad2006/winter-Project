@@ -34,4 +34,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    raise RuntimeError(
+        "This compatibility migration may adopt tables that existed before Alembic. "
+        "Automatic rollback is disabled to prevent deleting pre-existing application data; "
+        "restore a backup or create a forward migration instead."
+    )

@@ -4,7 +4,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Settings(BaseModel):
@@ -76,6 +76,17 @@ class Settings(BaseModel):
         if not normalized:
             raise ValueError("At least one explicit CORS origin is required")
         return tuple(normalized)
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> "Settings":
+        if self.app_env == "production":
+            if self.jwt_secret_key == "change-this-development-secret-at-least-32-characters":
+                raise ValueError("JWT_SECRET_KEY must be configured for production")
+            if not self.database_url.startswith(
+                ("postgres://", "postgresql://", "postgresql+psycopg://")
+            ):
+                raise ValueError("Production requires a PostgreSQL DATABASE_URL")
+        return self
 
 
 def get_settings() -> Settings:

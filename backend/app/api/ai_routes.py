@@ -27,7 +27,17 @@ class CodeReviewRequest(BaseModel):
 
 @router.get("/status")
 def ai_status(current_user: User = Depends(get_current_user)) -> dict[str, object]:
-    provider = OllamaCloudProvider(get_settings())
+    settings = get_settings()
+    if settings.llm_provider != "ollama":
+        return {
+            "provider": settings.llm_provider,
+            "model": settings.ollama_model,
+            "configured": False,
+            "status": "disabled",
+            "note": "Static scanning remains available without AI analysis.",
+        }
+
+    provider = OllamaCloudProvider(settings)
     status = provider.health()
     status["note"] = (
         "Static scanning remains available without AI analysis."
