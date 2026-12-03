@@ -9,11 +9,12 @@ import {
   Trash2, Upload, X, Zap,
 } from 'lucide-react'
 import {
-  createDemoFindings, defaultPreferences, formatDate, getCounts, getScore, initialFindings,
+  defaultPreferences, formatDate, getCounts, initialFindings,
   initialScans, severities,
 } from './appData'
 import type { Finding, Preferences, ScanRecord, Severity } from './appData'
 import { downloadScanReport } from './reportPdf'
+import { login, register, startScan, getScan, getScanResults } from './api'
 import './premium.css'
 
 const Editor = lazy(() => import('@monaco-editor/react'))
@@ -302,7 +303,7 @@ function NewScan() {
     const accepted: File[] = []
     Array.from(incoming).forEach((file) => {
       const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
-      if (!['java', 'py', 'js', 'jsx', 'ts', 'tsx', 'php', 'go', 'rb', 'c', 'cpp'].includes(extension)) {
+      if (!['java', 'py'].includes(extension)) {
         addToast(`${file.name}: unsupported file type.`, 'error')
       } else if (file.size > 10 * 1024 * 1024) {
         addToast(`${file.name}: files must be 10 MB or smaller.`, 'error')
@@ -324,63 +325,105 @@ function NewScan() {
     acceptFiles(event.dataTransfer.files)
   }
 
-  useEffect(() => {
-    if (progress === null || progress >= 100) return
-    const timer = window.setTimeout(() => setProgress(progress + 5), 100)
-    return () => window.clearTimeout(timer)
-  }, [progress])
+  async function runRealScan() {
+    setProgress(8)
+    try {
+      setProgress(28)
+      const pending = await startScan(language, code, files[0])
+      setProgress(55)
+      let completed = false
+      let scan = pending
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500))
+        scan = await getScan(pending.id)
+        setProgress(Math.min(92, 55 + attempt * 2))
+        if (!['pending', 'processing'].includes(scan.status)) {
+          completed = true
+          break
+        }
+      }
+      if (!completed) throw new Error('The scan did not complete within the timeout.')
+      if (scan.status === 'failed') throw new Error(scan.error_message || 'Static analysis failed.')
 
-  useEffect(() => {
-    if (progress !== 100) return
-    const scanId = `SC-${String(Date.now()).slice(-6)}`
-    const fileName = files[0]?.name ?? `pasted-source.${language.toLowerCase()}`
-    const scanFindings = createDemoFindings(scanId, fileName, language)
-    const scan: ScanRecord = {
-      id: scanId,
-      name: fileName,
-      lang: language,
-      date: new Date().toISOString(),
-      score: getScore(scanFindings),
-      status: 'Completed',
-    }
-    const completion = window.setTimeout(() => {
-      setFindings((current) => [...scanFindings, ...current])
-      setScans((current) => [scan, ...current])
+      const scanRecord: ScanRecord = {
+        id: scan.id,
+        name: scan.filename,
+        lang: scan.programming_language.charAt(0).toUpperCase() + scan.programming_language.slice(1),
+        date: scan.created_at,
+        score: scan.risk_score,
+        status: 'Completed',
+      }
+      setScans((current) => [scanRecord, ...current])
+      try {
+        const results = await getScanResults(scan.id)
+        const realFindings: Finding[] = results.findings.map((finding: {
+          id: string
+          vulnerability_type: string
+          severity: Severity
+          file_name: string
+          line_number: number
+          rule_id: string
+          description: string
+          code_snippet: string | null
+          status: string
+          recommendation?: { secure_recommendation?: string }
+        }) => ({
+          id: finding.id,
+          scanId: scan.id,
+          type: finding.vulnerability_type,
+          severity: severities.includes(finding.severity) ? finding.severity : 'Low',
+          file: finding.file_name,
+          line: finding.line_number,
+          cwe: finding.rule_id,
+          status: finding.status === 'fixed' ? 'Fixed' : finding.status === 'accepted_risk' ? 'Accepted Risk' : finding.status === 'in_progress' ? 'In Progress' : 'Open',
+          description: finding.description,
+          vulnerable: finding.code_snippet || '',
+          secure: finding.recommendation?.secure_recommendation || 'Review this finding and apply a framework-specific secure implementation.',
+        }))
+        setFindings((current) => [...realFindings, ...current])
+      } catch {
+        setFindings((current) => current)
+      }
+      setProgress(100)
+      addToast(scan.status === 'partially_completed'
+        ? 'Scan completed with scanner limitations. Review the status before relying on results.'
+        : 'Scan completed. Review the generated findings.', 'success')
+      navigate(`/results/${scan.id}`)
+    } catch (error) {
       setProgress(null)
-      addToast('Demo scan complete. Simulated findings are ready to review.', 'success')
-      navigate(`/results/${scanId}`)
-    }, 0)
-    return () => window.clearTimeout(completion)
-  }, [progress, files, language, setFindings, setScans, addToast, navigate])
+      const message = error instanceof Error ? error.message : 'The scan could not be started.'
+      addToast(message, 'error')
+    }
+  }
 
-  const stage = progress === null ? '' : progress < 35 ? 'Preparing source files' : progress < 70 ? 'Checking demo vulnerability patterns' : progress < 100 ? 'Building simulated findings' : 'Scan complete'
-  const languageOptions = ['Java', 'Python', 'JavaScript', 'TypeScript', 'PHP', 'Go']
+  const stage = progress === null ? '' : progress < 35 ? 'Preparing source files' : progress < 70 ? 'Running static analysis' : progress < 100 ? 'Storing findings and risk score' : 'Scan complete'
+  const languageOptions = ['Java', 'Python']
 
   return (
     <Layout title="New Scan">
-      <PageHeading title="Start a security scan" description="Upload source code or paste a snippet to run a local, simulated demo scan." />
-      <div className="demo-notice"><Sparkles size={16} /><div><b>Demo Scan — Simulated Results</b><span>This frontend-only experience does not analyze code or contact a backend. Results are illustrative examples.</span></div></div>
+      <PageHeading title="Start a security scan" description="Upload Java or Python source code or paste a snippet for static analysis." />
+      <div className="demo-notice"><Sparkles size={16} /><div><b>Static Analysis</b><span>Findings are scanner-derived and may include false positives. The optional LLM explains findings only.</span></div></div>
       <div className="scan-layout">
         <section className="panel upload-panel">
           <div className="step-heading"><span className="step-number">1</span><div><b>Upload source files</b><small>Drag and drop one or more files</small></div></div>
           <label className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
             <span className="upload-icon"><Upload size={23} /></span><b>Drop source files here</b><span>or choose files from your device</span>
             <span className="button secondary browse-button">Browse files</span>
-            <small>Java, Python, JS, TS, PHP, Go, Ruby, C/C++ · 10 MB max per file</small>
-            <input ref={inputRef} type="file" accept=".java,.py,.js,.jsx,.ts,.tsx,.php,.go,.rb,.c,.cpp" multiple onChange={onFileChange} />
+            <small>Java and Python · 10 MB max per file</small>
+            <input ref={inputRef} type="file" accept=".java,.py" multiple onChange={onFileChange} />
           </label>
           {files.length > 0 && <div className="uploaded-files"><div className="uploaded-heading"><b>Selected files</b><span>{files.length}</span></div>{files.map((file, index) => <div className="uploaded-file" key={`${file.name}-${file.size}-${index}`}><FileCode2 size={16} /><div><b>{file.name}</b><span>{(file.size / 1024).toFixed(1)} KB · {file.type || 'Source file'}</span></div><button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}><X size={15} /></button></div>)}</div>}
         </section>
         <section className="panel editor-panel">
-          <div className="step-heading"><span className="step-number">2</span><div><b>Paste source code</b><small>Or enter a code snippet for your demo</small></div>
+          <div className="step-heading"><span className="step-number">2</span><div><b>Paste source code</b><small>Or enter a Java or Python snippet</small></div>
             <select className="select-control language-select" value={language} onChange={(event) => setLanguage(event.target.value)} aria-label="Source language">{languageOptions.map((option) => <option key={option}>{option}</option>)}</select>
           </div>
           <div className="editor-wrap"><Suspense fallback={<div className="editor-loading">Loading code editor…</div>}><Editor height="390px" language={language.toLowerCase() === 'typescript' ? 'typescript' : language.toLowerCase()} value={code} onChange={(value) => setCode(value ?? '')} theme="vs-dark" options={{ fontSize: 13, minimap: { enabled: false }, padding: { top: 16 }, scrollBeyondLastLine: false, wordWrap: 'on', automaticLayout: true }} /></Suspense></div>
-          <div className="editor-footnote"><Shield size={14} /> Source stays in this browser and is not uploaded.</div>
+          <div className="editor-footnote"><Shield size={14} /> Uploaded source is processed only for the requested scan and is not executed.</div>
         </section>
       </div>
       {progress !== null ? <section className="scan-progress" aria-live="polite"><div className="progress-icon"><Activity size={19} /></div><div className="progress-body"><div className="progress-heading"><b>{stage}</b><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div><small>Demo scan in progress · Results are simulated</small></div></section> :
-        <div className="scan-submit"><span>Previous demo scans: {scans.length}</span><button className="button primary" type="button" onClick={() => setProgress(0)}><Zap size={16} /> Run demo scan <ChevronRight size={16} /></button></div>}
+        <div className="scan-submit"><span>Previous scans: {scans.length}</span><button className="button primary" type="button" onClick={runRealScan}><Zap size={16} /> Run scan <ChevronRight size={16} /></button></div>}
     </Layout>
   )
 }
@@ -697,7 +740,56 @@ function Help() {
   )
 }
 
+function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
+  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    setError('')
+    setBusy(true)
+    try {
+      if (mode === 'register') await register(name, email, password)
+      await login(email, password)
+      onAuthenticated()
+    } catch (caught) {
+      const detail = (caught as { response?: { data?: { detail?: string } } }).response?.data?.detail
+      setError(detail || 'Authentication failed. Check the backend and try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="app-shell" style={{ display: 'grid', placeItems: 'center', background: 'var(--bg)' }}>
+      <section className="panel" style={{ width: 'min(420px, calc(100vw - 32px))', padding: 24 }}>
+        <div className="brand" style={{ position: 'static', marginBottom: 24 }}>
+          <div className="brandmark"><ShieldCheck size={22} /></div>
+          <div className="brandcopy"><b>SECURE</b><span>CODE ANALYZER</span></div>
+        </div>
+        <h1 style={{ margin: '0 0 8px' }}>{mode === 'login' ? 'Sign in' : 'Create account'}</h1>
+        <p style={{ marginBottom: 20 }}>Use the local backend to access your private scans.</p>
+        <form onSubmit={submit} style={{ display: 'grid', gap: 12 }}>
+          {mode === 'register' && <input className="select-control" value={name} onChange={(event) => setName(event.target.value)} placeholder="Display name" required />}
+          <input className="select-control" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" required />
+          <input className="select-control" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password (12+ characters)" minLength={12} required />
+          {error && <div className="demo-notice compact"><AlertTriangle size={15} /><span>{error}</span></div>}
+          <button className="button primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
+          <button className="text-button" type="button" onClick={() => { setError(''); setMode(mode === 'login' ? 'register' : 'login') }}>
+            {mode === 'login' ? 'Create a new account' : 'Already have an account? Sign in'}
+          </button>
+        </form>
+      </section>
+    </div>
+  )
+}
+
 function App() {
+  const [authenticated, setAuthenticated] = useState(() => Boolean(localStorage.getItem('secure-code-access-token')))
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [scans, setScans] = useState<ScanRecord[]>(() => readStorage('secure-code-demo-scans', initialScans))
   const [findings, setFindings] = useState<Finding[]>(() => readStorage('secure-code-demo-findings', initialFindings))
@@ -722,6 +814,9 @@ function App() {
   }, [preferences.theme])
 
   const dismissToast = (id: number) => setToasts((current) => current.filter((toast) => toast.id !== id))
+  if (!authenticated) {
+    return <AuthGate onAuthenticated={() => setAuthenticated(true)} />
+  }
   return (
     <AppContext.Provider value={contextValue}>
       <BrowserRouter>

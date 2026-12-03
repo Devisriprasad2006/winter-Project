@@ -1,0 +1,15 @@
+fastapi==0.165.0
+pydantic==2.14.4
+python-dotenv==1.0.1
+uvicorn[standard]==0.55.0
+sqlalchemy==2.0.44
+alembic==1.17.2
+python-jose[cryptography]==3.5.0
+passlib[argon2]==1.7.4
+argon2-cffi==25.1.0
+python-multipart==0.0.20
+reportlab==4.4.5
+semgrep==1.143.0
+bandit==1.9.2
+slowapi==0.1.9
+email-validator==2.3.0
