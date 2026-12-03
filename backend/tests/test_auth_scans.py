@@ -151,6 +151,42 @@ def test_direct_python_scan_and_status(client: TestClient) -> None:
         assert persisted.risk_score >= 0
 
 
+def test_dashboard_analytics_and_recent_activity_are_user_scoped(client: TestClient) -> None:
+    owner_headers = _authenticated_headers(client, "dashboard-owner@example.com")
+    scan = client.post(
+        "/api/v1/scans",
+        headers=owner_headers,
+        data={
+            "language": "python",
+            "filename": "metrics.py",
+            "code": "password = 'dashboard-secret-value'\ncursor.execute('SELECT ' + user_input)\n",
+        },
+    )
+    assert scan.status_code == 202
+    results = client.get(f"/api/v1/scans/{scan.json()['id']}/results", headers=owner_headers)
+    assert results.status_code == 200
+    findings = results.json()["findings"]
+    assert findings
+
+    dashboard = client.get("/api/v1/dashboard", headers=owner_headers)
+    assert dashboard.status_code == 200
+    data = dashboard.json()
+    assert data["total_scans"] == 1
+    assert data["total_vulnerabilities"] == len(findings)
+    assert sum(data["severity_counts"].values()) == len(findings)
+    assert data["language_distribution"] == {"python": 1}
+    assert data["recent_scans"][0]["id"] == scan.json()["id"]
+    assert sum(item["scans"] for item in data["scan_activity"]) == 1
+    assert len(data["risk_score_trends"]) == 1
+
+    other_headers = _authenticated_headers(client, "dashboard-other@example.com")
+    other_dashboard = client.get("/api/v1/dashboard", headers=other_headers)
+    assert other_dashboard.status_code == 200
+    assert other_dashboard.json()["total_scans"] == 0
+    assert other_dashboard.json()["total_vulnerabilities"] == 0
+    assert other_dashboard.json()["recent_scans"] == []
+
+
 def test_multiple_file_upload_scan(client: TestClient) -> None:
     login = client.post(
         "/api/v1/auth/login",
@@ -243,6 +279,17 @@ def test_scan_rejects_oversize_content_and_too_many_files(
     )
     assert too_large.status_code == 413
 
+    combined_too_large = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": ""},
+        files=[
+            ("files", ("first.py", b"x" * 600, "text/x-python")),
+            ("files", ("second.py", b"y" * 600, "text/x-python")),
+        ],
+    )
+    assert combined_too_large.status_code == 413
+
     files = [("files", (f"file-{index}.py", b"x", "text/x-python")) for index in range(21)]
     too_many = client.post(
         "/api/v1/scans",
@@ -292,6 +339,50 @@ def test_login_rate_limit_returns_too_many_requests(client: TestClient) -> None:
     finally:
         limiter.enabled = was_enabled
     assert [response.status_code for response in responses[:10]] == [401] * 10
+    assert responses[10].status_code == 429
+
+
+def test_registration_rate_limit_returns_too_many_requests(client: TestClient) -> None:
+    was_enabled = limiter.enabled
+    limiter.enabled = True
+    try:
+        responses = [
+            client.post(
+                "/api/v1/auth/register",
+                json={
+                    "name": "Rate Limited User",
+                    "email": f"register-limit-{index}@example.com",
+                    "password": "A-secure-password-123",
+                },
+            )
+            for index in range(6)
+        ]
+    finally:
+        limiter.enabled = was_enabled
+    assert [response.status_code for response in responses[:5]] == [201] * 5
+    assert responses[5].status_code == 429
+
+
+def test_scan_rate_limit_returns_too_many_requests(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = _authenticated_headers(client, "scan-rate-limit@example.com")
+    monkeypatch.setattr(scan_routes, "process_scan", lambda *args: None)
+    was_enabled = limiter.enabled
+    limiter.enabled = True
+    try:
+        responses = [
+            client.post(
+                "/api/v1/scans",
+                headers=headers,
+                data={"language": "python", "code": "password = 'rate-limit-secret'\n"},
+            )
+            for _ in range(11)
+        ]
+    finally:
+        limiter.enabled = was_enabled
+    assert [response.status_code for response in responses[:10]] == [202] * 10
     assert responses[10].status_code == 429
 
 
