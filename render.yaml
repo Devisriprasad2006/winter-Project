@@ -22,7 +22,7 @@ services:
       - key: FRONTEND_URL
         sync: false
       - key: LLM_PROVIDER
-        value: none
+        value: gemini
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: GEMINI_API_KEY

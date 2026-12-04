@@ -1,6 +1,6 @@
 # Secure Code Analyzer
 
-A full-stack Secure Code Analyzer with a React/Vite frontend and FastAPI backend. It supports Java and Python static-analysis workflows, Argon2 password hashing, JWT authentication, private scan history, findings, risk scoring, optional Ollama explanations, and PDF reports.
+A full-stack Secure Code Analyzer with a React/Vite frontend and FastAPI backend. It supports Java and Python static-analysis workflows, Argon2 password hashing, JWT authentication, private scan history, findings, risk scoring, optional Google Gemini (Google AI Studio) or Ollama AI analysis, and PDF reports.
 
 ## Architecture
 
@@ -12,7 +12,7 @@ flowchart LR
   API --> Scanner[Custom rules / Semgrep / Bandit]
   API --> DB[(SQLite dev / PostgreSQL prod)]
   API --> PDF[ReportLab PDF]
-  Scanner -. optional .-> LLM[Ollama]
+  Scanner -. optional .-> LLM[Google Gemini / Ollama]
 ```
 
 ## Prerequisites
@@ -21,7 +21,7 @@ flowchart LR
 - Python 3.13
 - Node.js 24 and npm
 - Optional: Semgrep and Bandit for external scanner coverage
-- Optional: Ollama for AI explanations
+- Optional: Google AI Studio API key (`GEMINI_API_KEY`) or Ollama for AI analysis
 
 ## Local setup
 
@@ -99,6 +99,34 @@ existing tables or data. It can register an already initialized SQLite database 
 records. The baseline migration intentionally refuses automatic downgrade because it cannot know
 which tables predated Alembic; restore a verified backup or add a forward migration instead.
 
+## Google Gemini (Google AI Studio)
+
+Google Gemini is supported as a backend LLM provider via the Google AI Studio `generateContent` API (`x-goog-api-key` header authentication).
+
+### AI capabilities
+
+When `LLM_PROVIDER=gemini` is configured with a valid `GEMINI_API_KEY`, SecureCodeLM provides:
+
+- **Vulnerability analysis**: Analyzes redacted source code alongside static scanner findings (during scans and via `POST /api/v1/ai/analyze` or `POST /api/v1/ai/scans/{id}/review`) to surface additional candidate security weaknesses (`scanner_source="llm"`, `status="potential"`) without overriding deterministic scanner findings.
+- **Finding explanations**: Explains what each vulnerability is, root cause, defensive-level impact, and why the severity applies (`POST /api/v1/ai/findings/{id}/explain`).
+- **Remediation suggestions**: Generates context-aware `secure_recommendation` guidance and `corrected_code` examples for detected findings.
+- **Scan summaries**: Produces scan-level executive summaries, critical/high-risk highlights, common patterns, and remediation priorities (`POST /api/v1/ai/scans/{id}/summary`).
+
+### Local `.env` configuration
+
+Copy `.env.example` to `.env` (gitignored) and set:
+
+```env
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your-google-ai-studio-api-key
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_TIMEOUT_SECONDS=30
+```
+
+Core static scanning, findings, risk scores, dashboards, and PDF reports continue to work when `LLM_PROVIDER=none` or when Gemini is unavailable; AI-dependent endpoints return HTTP `503` and scans fall back cleanly to deterministic recommendations.
+
+**Security note**: Keep `GEMINI_API_KEY` strictly on the backend (in `.env` locally or in Render's secret environment variables). Never place API keys in frontend source files or any `VITE_*` variable, as Vite embeds `VITE_*` values into client-side browser bundles.
+
 ## Ollama
 
 For local Ollama, install Ollama, start its service, and pull a model:
@@ -131,6 +159,11 @@ work with `LLM_PROVIDER=none`; AI explanations, reviews, and summaries need a re
 - `GET /api/v1/dashboard`
 - `GET /api/v1/reports/{scan_id}`
 - `GET /api/v1/reports/{scan_id}/download`
+- `GET /api/v1/ai/status`
+- `POST /api/v1/ai/analyze`
+- `POST /api/v1/ai/findings/{id}/explain`
+- `POST /api/v1/ai/scans/{id}/review`
+- `POST /api/v1/ai/scans/{id}/summary`
 
 `GET /api/v1/vulnerabilities` lists findings owned by the authenticated user.
 
@@ -157,7 +190,7 @@ The estimated risk score is the sum of finding weights: Critical=25, High=15, Me
 - Custom rules use source-line patterns rather than whole-program data-flow analysis. They can miss
   vulnerabilities expressed indirectly and can flag safe-looking patterns; review each finding.
 - LLM output is not authoritative and cannot invent or change scanner findings.
-- Semgrep, Bandit, or Ollama absence is reported rather than silently claiming a clean or explained result.
+- Semgrep, Bandit, Gemini, or Ollama absence is reported rather than silently claiming a clean or explained result.
 - Production deployments should run scanners in isolated containers with restricted network/filesystem access.
 - Missing external scanners make the scan explicitly partial; custom rules are not a substitute for
   Semgrep or Bandit.
@@ -200,9 +233,12 @@ Review the selected Render plans and pricing before deploying; the database plan
 4. The Render pre-deploy command runs `python -m alembic upgrade head` once for the deployment.
    The web process starts with `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`.
 5. After deployment, open `https://<your-render-service>.onrender.com/health` and verify the
-   response is HTTP 200. Configure Ollama Cloud only if you intend to use AI features, using
-   `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=https://ollama.com/v1`, `OLLAMA_MODEL`, and the
-   server-side `OLLAMA_API_KEY`.
+   response is HTTP 200.
+6. `render.yaml` configures `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and
+   `GEMINI_TIMEOUT_SECONDS=30`, with `GEMINI_API_KEY` marked `sync: false`. Set `GEMINI_API_KEY`
+   in the Render dashboard environment variables for your web service (or switch `LLM_PROVIDER` to
+   `none` / `ollama` as needed; for Ollama Cloud, set `OLLAMA_BASE_URL=https://ollama.com/v1`,
+   `OLLAMA_MODEL`, and `OLLAMA_API_KEY`).
 
 Do not use SQLite for production data. Migrations are deployment-managed rather than run from every
 web worker startup, avoiding concurrent schema changes when instances restart.
@@ -218,8 +254,8 @@ web worker startup, avoiding concurrent schema changes when instances restart.
    redeploy the backend if needed.
 
 The production frontend refuses to start without `VITE_API_BASE_URL`; the local loopback default
-is used only in Vite development mode. Never put database credentials, JWT secrets, or Ollama keys
-in any `VITE_*` variable.
+is used only in Vite development mode. Never put database credentials, JWT secrets, `GEMINI_API_KEY`, or `OLLAMA_API_KEY`
+in any `VITE_*` variable or frontend code.
 
 ## Deployment checklist
 
@@ -228,5 +264,5 @@ in any `VITE_*` variable.
 - Set Vercel's backend URL and verify registration, login, a source scan, scan history, report
   preview, and PDF download against the deployed services.
 - Live PostgreSQL and Render/Vercel behavior cannot be validated until those accounts/services are
-  authorized and deployed. Ollama Cloud live verification also requires a privately configured
-  Cloud API key; no key is needed for ordinary CI or local tests.
+  authorized and deployed. Live Gemini or Ollama Cloud verification requires a privately configured
+  API key; no key is needed for ordinary CI or local tests.
