@@ -15,6 +15,7 @@ export interface Finding {
   description: string
   vulnerable: string
   secure: string
+  correctedCode?: string
   scannerSource?: string
   aiGenerated?: boolean
   impact?: string

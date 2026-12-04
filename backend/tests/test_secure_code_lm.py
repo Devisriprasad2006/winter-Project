@@ -1,11 +1,18 @@
 from unittest.mock import patch
 
 from backend.app.core.config import Settings
+from backend.app.services.ai.gemini_provider import GeminiProvider
 from backend.app.services.ai.response_validator import (
     AIResponseValidationError,
+    parse_code_review_response,
     parse_finding_response,
+    parse_summary_response,
 )
-from backend.app.services.ai.security_context import redact_source
+from backend.app.services.ai.security_context import (
+    extract_code_context,
+    format_numbered_source,
+    redact_source,
+)
 from backend.app.services.ai.secure_code_lm import SecureCodeLM, SecureCodeLMUnavailable
 from backend.app.services.ai.ollama_provider import OllamaProviderError
 
@@ -79,3 +86,59 @@ def test_secure_code_lm_wraps_provider_failure() -> None:
             raise AssertionError("Provider failures must remain explicit")
         except SecureCodeLMUnavailable:
             pass
+
+
+def test_secure_code_lm_uses_gemini_provider_for_vulnerability_analysis() -> None:
+    lm = SecureCodeLM(Settings(llm_provider="gemini", gemini_api_key="test-gemini-key"))
+    assert isinstance(lm.provider, GeminiProvider)
+    review_json = (
+        '```json\n'
+        '{"summary":"Potential SSRF and command execution risks detected.",'
+        '"candidates":[{"vulnerability_type":"Server-Side Request Forgery","cwe_id":"CWE-918",'
+        '"rule_id":"LLM-SSRF-001","severity":"high","line_number":3,'
+        '"code_snippet":"requests.get(url)",'
+        '"description":"User-supplied URL is fetched without allowlist validation.",'
+        '"recommendation":"Validate scheme and restrict destination host against an allowlist.",'
+        '"secure_code":"fetch_allowlisted_url(url)","confidence":"high"}]}\n'
+        '```'
+    )
+    with patch.object(lm.provider, "generate", return_value=review_json):
+        review = lm.review_code("python", "import requests\ndef fetch(url):\n    return requests.get(url)\n")
+    assert review.ai_generated is True
+    assert len(review.candidates) == 1
+    assert review.candidates[0].vulnerability_type == "Server-Side Request Forgery"
+    assert review.candidates[0].severity == "High"
+    assert review.candidates[0].confidence == "High"
+    assert review.candidates[0].line_number == 3
+
+
+def test_validator_rejects_malformed_review_and_summary() -> None:
+    try:
+        parse_code_review_response('{"summary":""}')
+        raise AssertionError("Empty summary should fail")
+    except AIResponseValidationError:
+        pass
+
+    try:
+        parse_summary_response("not-json")
+        raise AssertionError("Invalid JSON should fail")
+    except AIResponseValidationError:
+        pass
+
+
+def test_context_extraction_numbered_lines_and_google_key_redaction() -> None:
+    source = (
+        "line1 = 'a'\n"
+        "google_key = 'AIzaSyDummyGoogleKey1234567890'\n"
+        "cursor.execute('SELECT * FROM users WHERE id = ' + user_id)\n"
+        "line4 = 'b'\n"
+    )
+    context = extract_code_context(source, line_number=3, radius=1)
+    assert "L2:" in context
+    assert "L3: cursor.execute" in context
+    assert "AIzaSyDummyGoogleKey1234567890" not in context
+    assert "[REDACTED_CREDENTIAL]" in context
+
+    numbered = format_numbered_source(source)
+    assert numbered.startswith("L1: ")
+    assert "L4: line4" in numbered

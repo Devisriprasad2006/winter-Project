@@ -4,19 +4,20 @@ from backend.app.services.ai.ai_schemas import (
     FindingAIResponse,
     SecuritySummaryResponse,
 )
-from backend.app.services.ai.ollama_provider import OllamaCloudProvider
+from backend.app.services.ai.base_provider import AIProvider, AIProviderError
 from backend.app.services.ai.prompt_templates import (
     code_review_prompt,
     finding_explanation_prompt,
     security_summary_prompt,
 )
+from backend.app.services.ai.provider_factory import get_ai_provider
 from backend.app.services.ai.response_validator import (
     AIResponseValidationError,
     parse_code_review_response,
     parse_finding_response,
     parse_summary_response,
 )
-from backend.app.services.ai.security_context import redact_source
+from backend.app.services.ai.security_context import format_numbered_source, redact_source
 
 
 class SecureCodeLMUnavailable(RuntimeError):
@@ -24,9 +25,9 @@ class SecureCodeLMUnavailable(RuntimeError):
 
 
 class SecureCodeLM:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, provider: AIProvider | None = None) -> None:
         self.settings = settings
-        self.provider = OllamaCloudProvider(settings)
+        self.provider = provider or get_ai_provider(settings)
 
     def explain_finding(
         self,
@@ -46,19 +47,35 @@ class SecureCodeLM:
             )
         except AIResponseValidationError:
             raise
+        except AIProviderError as exc:
+            raise SecureCodeLMUnavailable(str(exc)) from exc
         except Exception as exc:
             raise SecureCodeLMUnavailable("SecureCodeLM provider is unavailable") from exc
 
-    def review_code(self, language: str, source_context: str) -> CodeReviewResponse:
-        prompt = code_review_prompt(language, redact_source(source_context))
+    def review_code(
+        self,
+        language: str,
+        source_context: str,
+        existing_findings: list[dict[str, object]] | None = None,
+    ) -> CodeReviewResponse:
+        numbered_redacted = format_numbered_source(source_context, max_chars=12000)
+        prompt = code_review_prompt(language, numbered_redacted, existing_findings)
         try:
             raw = self.provider.generate([
-                {"role": "system", "content": "Return only valid JSON. All findings are candidate findings, not confirmed scanner findings."},
+                {
+                    "role": "system",
+                    "content": (
+                        "Return only valid JSON. Identify candidate security vulnerabilities "
+                        "and review findings without claiming absolute security."
+                    ),
+                },
                 {"role": "user", "content": prompt},
             ], response_format="json")
             return parse_code_review_response(raw)
         except AIResponseValidationError:
             raise
+        except AIProviderError as exc:
+            raise SecureCodeLMUnavailable(str(exc)) from exc
         except Exception as exc:
             raise SecureCodeLMUnavailable("SecureCodeLM provider is unavailable") from exc
 
@@ -72,5 +89,7 @@ class SecureCodeLM:
             return parse_summary_response(raw)
         except AIResponseValidationError:
             raise
+        except AIProviderError as exc:
+            raise SecureCodeLMUnavailable(str(exc)) from exc
         except Exception as exc:
             raise SecureCodeLMUnavailable("SecureCodeLM provider is unavailable") from exc

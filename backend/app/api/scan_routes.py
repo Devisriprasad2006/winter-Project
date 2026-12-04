@@ -17,6 +17,7 @@ from backend.app.services.ai.secure_code_lm import (
     SecureCodeLMUnavailable,
 )
 from backend.app.services.ai.response_validator import AIResponseValidationError
+from backend.app.services.ai.security_context import extract_code_context
 from backend.app.scanner.scanner_manager import scan_source
 from backend.app.services.risk_service import RISK_FORMULA, calculate_risk_score
 
@@ -51,14 +52,29 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
         settings = get_settings()
         all_warnings: list[str] = []
         total_lines = 0
+        ai_enabled = settings.is_ai_enabled
+        ai_attempted = False
+        ai_succeeded = False
+        lm = SecureCodeLM(settings) if ai_enabled else None
+
         for source_item in sources:
             source = source_item["source"]
             filename = source_item["filename"]
-            total_lines += len(source.splitlines())
+            source_lines = source.splitlines()
+            total_lines += len(source_lines)
             result = scan_source(source, language, filename, settings.scan_timeout)
             all_warnings.extend(result["warnings"])
 
+            existing_keys: set[tuple[str, str, int]] = set()
+            existing_lines: set[tuple[str, int]] = set()
             for item in result["findings"]:
+                existing_keys.add((
+                    str(item["vulnerability_type"]).strip().lower(),
+                    str(item["file_name"]),
+                    int(item["line_number"]),
+                ))
+                existing_lines.add((str(item["file_name"]), int(item["line_number"])))
+
                 finding = Vulnerability(
                     scan_id=scan.id,
                     rule_id=item["rule_id"],
@@ -80,12 +96,11 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                     "secure_recommendation": "Review the surrounding data flow and apply framework-provided safe APIs.",
                     "corrected_code": None,
                 }
-                if settings.llm_provider == "ollama":
+                if lm is not None:
+                    ai_attempted = True
                     try:
-                        ai_response = SecureCodeLM(settings).explain_finding(
-                            item,
-                            item.get("code_snippet") or "",
-                        )
+                        context = extract_code_context(source, int(item["line_number"]))
+                        ai_response = lm.explain_finding(item, context)
                         recommendation_data = {
                             "explanation": ai_response.summary,
                             "impact": ai_response.impact,
@@ -93,7 +108,14 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                             "corrected_code": ai_response.secure_code,
                         }
                         ai_generated = True
-                    except (SecureCodeLMUnavailable, AIResponseValidationError):
+                        ai_succeeded = True
+                    except (SecureCodeLMUnavailable, AIResponseValidationError) as exc:
+                        logger.warning(
+                            "AI explanation failed for scan_id=%s (%s: %s)",
+                            scan_id,
+                            type(exc).__name__,
+                            exc,
+                        )
                         ai_generated = False
                 db.add(Recommendation(
                     vulnerability_id=finding.id,
@@ -104,20 +126,88 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                     ai_generated=ai_generated,
                 ))
 
+            if lm is not None and source.strip():
+                ai_attempted = True
+                try:
+                    review = lm.review_code(
+                        language,
+                        source,
+                        existing_findings=result["findings"],
+                    )
+                    ai_succeeded = True
+                    for candidate in review.candidates:
+                        line_num = candidate.line_number or 1
+                        if source_lines:
+                            line_num = max(1, min(line_num, len(source_lines)))
+                        cand_key = (
+                            candidate.vulnerability_type.strip().lower(),
+                            filename,
+                            line_num,
+                        )
+                        if cand_key in existing_keys:
+                            continue
+                        if (filename, line_num) in existing_lines and any(
+                            k[1] == filename and k[2] == line_num and (
+                                k[0] in cand_key[0] or cand_key[0] in k[0]
+                            )
+                            for k in existing_keys
+                        ):
+                            continue
+                        existing_keys.add(cand_key)
+                        existing_lines.add((filename, line_num))
+
+                        snippet = candidate.code_snippet
+                        if not snippet and 1 <= line_num <= len(source_lines):
+                            snippet = source_lines[line_num - 1].strip()[:500]
+
+                        llm_finding = Vulnerability(
+                            scan_id=scan.id,
+                            rule_id=candidate.cwe_id or candidate.rule_id or "LLM-REVIEW",
+                            vulnerability_type=candidate.vulnerability_type[:100],
+                            severity=candidate.severity,
+                            file_name=filename,
+                            line_number=line_num,
+                            code_snippet=snippet,
+                            description=candidate.description,
+                            scanner_source="llm",
+                            status="potential",
+                        )
+                        db.add(llm_finding)
+                        db.flush()
+                        db.add(Recommendation(
+                            vulnerability_id=llm_finding.id,
+                            explanation=candidate.description,
+                            impact=(
+                                "Candidate vulnerability identified by SecureCodeLM; "
+                                "verify exploitability in application context."
+                            ),
+                            secure_recommendation=(
+                                candidate.recommendation
+                                or "Review this code path and apply secure coding controls."
+                            ),
+                            corrected_code=candidate.secure_code,
+                            ai_generated=True,
+                        ))
+                except (SecureCodeLMUnavailable, AIResponseValidationError) as exc:
+                    logger.warning(
+                        "AI code review failed for scan_id=%s (%s: %s)",
+                        scan_id,
+                        type(exc).__name__,
+                        exc,
+                    )
+
         db.flush()
         scan.lines_of_code = total_lines
         scan.risk_score = calculate_risk_score(scan.vulnerabilities)
         scan.status = "partially_completed" if all_warnings else "completed"
-        scan.ai_status = (
-            "completed"
-            if settings.llm_provider == "ollama"
-            and any(
-                recommendation.ai_generated
-                for finding in scan.vulnerabilities
-                for recommendation in ([finding.recommendation] if finding.recommendation else [])
-            )
-            else "unavailable"
-        )
+        if not ai_enabled:
+            scan.ai_status = "unavailable"
+        elif ai_succeeded:
+            scan.ai_status = "completed"
+        elif ai_attempted:
+            scan.ai_status = "failed"
+        else:
+            scan.ai_status = "unavailable"
         scan.error_message = "; ".join(dict.fromkeys(all_warnings)) if all_warnings else None
         scan.completed_at = datetime.utcnow()
         db.commit()

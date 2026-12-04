@@ -503,3 +503,152 @@ def test_ai_disabled_status_and_fallback_keep_static_scanning_available(client: 
         headers=headers,
     )
     assert explanation.status_code == 503
+
+
+def test_gemini_scan_enriches_findings_detects_candidates_and_persists_explanations(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from unittest.mock import patch
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestKeyForIntegrationSuite12345")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+    headers = _authenticated_headers(client, "gemini-user@example.com")
+    status_response = client.get("/api/v1/ai/status", headers=headers)
+    assert status_response.status_code == 200
+    assert status_response.json()["provider"] == "gemini"
+    assert status_response.json()["configured"] is True
+    assert status_response.json()["status"] == "configured"
+
+    def fake_gemini_generate(self, messages, response_format="text"):
+        user_msg = messages[-1]["content"]
+        if "Explain ONLY the supplied static scanner finding" in user_msg:
+            return json.dumps({
+                "summary": "Hardcoded password literal detected in source.",
+                "vulnerability_type": "Hardcoded Credentials",
+                "cwe_id": "CWE-798",
+                "severity": "Medium",
+                "root_cause": "Password is assigned directly as a string literal.",
+                "impact": "Anyone reading the repository can recover the secret.",
+                "recommendation": "Load credentials from environment variables or a secret manager.",
+                "secure_code": "password = os.environ['APP_PASSWORD']",
+                "changes_explained": ["Read secret from environment variable."],
+                "confidence": "High",
+                "references": ["CWE-798"],
+            })
+        if "Analyze the supplied" in user_msg:
+            return json.dumps({
+                "summary": "Identified potential SSRF in outbound HTTP call.",
+                "candidates": [
+                    {
+                        "vulnerability_type": "Server-Side Request Forgery",
+                        "cwe_id": "CWE-918",
+                        "rule_id": "LLM-SSRF-001",
+                        "severity": "High",
+                        "line_number": 3,
+                        "code_snippet": "requests.get(target_url)",
+                        "description": "Unvalidated target_url passed to requests.get.",
+                        "recommendation": "Restrict destination hostnames to an explicit allowlist.",
+                        "secure_code": "safe_fetch(target_url)",
+                        "confidence": "High",
+                    }
+                ],
+            })
+        return json.dumps({
+            "summary": "Scan detected hardcoded credentials and a candidate SSRF.",
+            "critical_summary": "No critical findings were reported.",
+            "high_risk_summary": "One candidate High-severity SSRF requires allowlist validation.",
+            "common_patterns": ["Missing input validation"],
+            "remediation_priorities": ["Validate outbound URLs", "Externalize secrets"],
+        })
+
+    monkeypatch.setattr(scan_routes, "scan_source", lambda src, lang, fname, timeout=120: {
+        "findings": [{
+            "rule_id": "B105",
+            "vulnerability_type": "Hardcoded Credentials",
+            "severity": "Medium",
+            "file_name": fname,
+            "line_number": 1,
+            "code_snippet": "password = 'hardcoded-value'",
+            "description": "A credential appears to be assigned a literal value.",
+            "scanner_source": "custom",
+            "status": "potential",
+        }],
+        "warnings": [],
+        "status": "completed",
+    })
+
+    with patch(
+        "backend.app.services.ai.gemini_provider.GeminiProvider.generate",
+        new=fake_gemini_generate,
+    ):
+        scan = client.post(
+            "/api/v1/scans",
+            headers=headers,
+            data={
+                "language": "python",
+                "filename": "app.py",
+                "code": (
+                    "password = 'hardcoded-value'\n"
+                    "def fetch(target_url):\n"
+                    "    return requests.get(target_url)\n"
+                ),
+            },
+        )
+        assert scan.status_code == 202
+        scan_id = scan.json()["id"]
+
+        results = client.get(f"/api/v1/scans/{scan_id}/results", headers=headers)
+        assert results.status_code == 200
+        body = results.json()
+        assert body["scan"]["ai_status"] == "completed"
+        findings = body["findings"]
+        assert len(findings) == 2
+        sources = {item["scanner_source"] for item in findings}
+        assert sources == {"custom", "llm"}
+        assert all(item["recommendation"]["ai_generated"] is True for item in findings)
+        ssrf = next(item for item in findings if item["scanner_source"] == "llm")
+        assert ssrf["vulnerability_type"] == "Server-Side Request Forgery"
+        assert ssrf["status"] == "potential"
+        assert ssrf["recommendation"]["corrected_code"] == "safe_fetch(target_url)"
+
+        custom_finding = next(item for item in findings if item["scanner_source"] == "custom")
+        explain_resp = client.post(
+            f"/api/v1/ai/findings/{custom_finding['id']}/explain",
+            headers=headers,
+        )
+        assert explain_resp.status_code == 200
+        assert explain_resp.json()["secure_code"] == "password = os.environ['APP_PASSWORD']"
+
+        analyze_resp = client.post(
+            "/api/v1/ai/analyze",
+            headers=headers,
+            json={"language": "python", "source": "requests.get(user_url)\n"},
+        )
+        assert analyze_resp.status_code == 200
+        assert analyze_resp.json()["candidates"][0]["vulnerability_type"] == "Server-Side Request Forgery"
+
+        summary_resp = client.post(f"/api/v1/ai/scans/{scan_id}/summary", headers=headers)
+        assert summary_resp.status_code == 200
+        assert "SSRF" in summary_resp.json()["summary"]
+
+
+def test_disabled_provider_ignores_present_gemini_key(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "none")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaIgnoredBecauseDisabled12345")
+    headers = _authenticated_headers(client, "disabled-with-key@example.com")
+    status_response = client.get("/api/v1/ai/status", headers=headers)
+    assert status_response.status_code == 200
+    assert status_response.json()["status"] == "disabled"
+    analyze_resp = client.post(
+        "/api/v1/ai/analyze",
+        headers=headers,
+        json={"language": "python", "source": "print('hi')\n"},
+    )
+    assert analyze_resp.status_code == 503

@@ -21,10 +21,14 @@ class FindingAIResponse(BaseModel):
 class ReviewCandidate(BaseModel):
     vulnerability_type: str = Field(min_length=1, max_length=200)
     cwe_id: str | None = Field(default=None, max_length=30)
+    rule_id: str | None = Field(default=None, max_length=100)
     severity: Literal["Critical", "High", "Medium", "Low", "Informational"] = "Medium"
     line_number: int | None = Field(default=None, ge=1)
+    code_snippet: str | None = Field(default=None, max_length=1000)
     description: str = Field(min_length=1, max_length=5000)
-    confidence: Literal["Low", "Medium", "High"]
+    recommendation: str | None = Field(default=None, max_length=5000)
+    secure_code: str | None = Field(default=None, max_length=10000)
+    confidence: Literal["Low", "Medium", "High"] = "Medium"
 
 
 class CodeReviewResponse(BaseModel):

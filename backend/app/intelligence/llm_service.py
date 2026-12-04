@@ -1,12 +1,14 @@
 import json
 
 from backend.app.core.config import get_settings
-from backend.app.services.ai.ollama_provider import OllamaCloudProvider, OllamaProviderError
+from backend.app.services.ai.base_provider import AIProviderError
+from backend.app.services.ai.provider_factory import get_ai_provider
+from backend.app.services.ai.response_validator import _strip_json_fences
 
 
 def generate_recommendation(finding: dict[str, object]) -> dict[str, str | None]:
     settings = get_settings()
-    if settings.llm_provider != "ollama":
+    if not settings.is_ai_enabled:
         return {
             "explanation": str(finding.get("description", "")),
             "impact": "The finding may enable a security impact when attacker-controlled data reaches this code path.",
@@ -22,12 +24,12 @@ def generate_recommendation(finding: dict[str, object]) -> dict[str, str | None]
         f"Finding JSON: {json.dumps(finding, ensure_ascii=True)}"
     )
     try:
-        provider = OllamaCloudProvider(settings)
+        provider = get_ai_provider(settings)
         result = provider.generate([
             {"role": "system", "content": "Return only valid JSON. Never invent scanner findings."},
             {"role": "user", "content": prompt},
         ], response_format="json")
-        parsed = json.loads(result)
+        parsed = json.loads(_strip_json_fences(result))
         required = ("explanation", "impact", "secure_recommendation")
         if not all(isinstance(parsed.get(key), str) and parsed[key].strip() for key in required):
             raise ValueError("Invalid LLM recommendation schema")
@@ -38,7 +40,7 @@ def generate_recommendation(finding: dict[str, object]) -> dict[str, str | None]
             "secure_recommendation": parsed["secure_recommendation"][:5000],
             "corrected_code": corrected[:5000] if isinstance(corrected, str) else None,
         }
-    except (OllamaProviderError, json.JSONDecodeError, ValueError):
+    except (AIProviderError, json.JSONDecodeError, ValueError):
         return {
             "explanation": str(finding.get("description", "")),
             "impact": "The finding may enable a security impact when attacker-controlled data reaches this code path.",

@@ -4,10 +4,10 @@ from urllib import request
 from urllib.error import HTTPError, URLError
 
 from backend.app.core.config import Settings
-from backend.app.services.ai.base_provider import AIProvider
+from backend.app.services.ai.base_provider import AIProvider, AIProviderError
 
 
-class OllamaProviderError(RuntimeError):
+class OllamaProviderError(AIProviderError):
     pass
 
 

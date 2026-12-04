@@ -1,50 +1,50 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
+from backend.app.core.limits import limiter
 from backend.app.core.security import get_current_user
-from backend.app.database.models import User
 from backend.app.database.connection import get_db
-from backend.app.database.models import Scan, Vulnerability
+from backend.app.database.models import Recommendation, Scan, User, Vulnerability
 from backend.app.services.ai.ai_schemas import (
     CodeReviewResponse,
     FindingAIResponse,
     SecuritySummaryResponse,
 )
-from backend.app.services.ai.ollama_provider import OllamaCloudProvider
-from backend.app.services.ai.secure_code_lm import SecureCodeLM, SecureCodeLMUnavailable
+from backend.app.services.ai.provider_factory import get_ai_provider
 from backend.app.services.ai.response_validator import AIResponseValidationError
+from backend.app.services.ai.secure_code_lm import SecureCodeLM, SecureCodeLMUnavailable
 
 router = APIRouter(prefix="/ai", tags=["SecureCodeLM"])
 
 
 class CodeReviewRequest(BaseModel):
     language: str = Field(pattern="^(java|python)$")
-    source: str = Field(min_length=1, max_length=4000)
+    source: str = Field(min_length=1, max_length=12000)
 
 
 @router.get("/status")
 def ai_status(current_user: User = Depends(get_current_user)) -> dict[str, object]:
     settings = get_settings()
-    if settings.llm_provider != "ollama":
+    if not settings.is_ai_enabled:
         return {
             "provider": settings.llm_provider,
-            "model": settings.ollama_model,
+            "model": None,
             "configured": False,
             "status": "disabled",
             "note": "Static scanning remains available without AI analysis.",
         }
 
-    provider = OllamaCloudProvider(settings)
-    status = provider.health()
-    status["note"] = (
+    provider = get_ai_provider(settings)
+    provider_health = provider.health()
+    provider_health["note"] = (
         "Static scanning remains available without AI analysis."
-        if status["status"] != "configured"
+        if provider_health["status"] != "configured"
         else "AI provider configuration is present; a live model call is not implied."
     )
-    return status
+    return provider_health
 
 
 def _owned_finding(db: Session, finding_id: str, user: User) -> Vulnerability:
@@ -66,7 +66,9 @@ def _owned_scan(db: Session, scan_id: str, user: User) -> Scan:
 
 
 @router.post("/findings/{finding_id}/explain", response_model=FindingAIResponse)
+@limiter.limit("20/minute")
 def explain_finding(
+    request: Request,
     finding_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -82,21 +84,43 @@ def explain_finding(
         "scanner_source": finding.scanner_source,
     }
     try:
-        return SecureCodeLM(get_settings()).explain_finding(payload, finding.code_snippet or "")
+        ai_response = SecureCodeLM(get_settings()).explain_finding(payload, finding.code_snippet or "")
     except SecureCodeLMUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except AIResponseValidationError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
+    explanation_text = (
+        f"{ai_response.summary}\n\nRoot cause: {ai_response.root_cause}"
+        if ai_response.root_cause
+        else ai_response.summary
+    )
+    if finding.recommendation is None:
+        db.add(Recommendation(
+            vulnerability_id=finding.id,
+            explanation=explanation_text,
+            impact=ai_response.impact,
+            secure_recommendation=ai_response.recommendation,
+            corrected_code=ai_response.secure_code,
+            ai_generated=True,
+        ))
+    else:
+        finding.recommendation.explanation = explanation_text
+        finding.recommendation.impact = ai_response.impact
+        finding.recommendation.secure_recommendation = ai_response.recommendation
+        finding.recommendation.corrected_code = ai_response.secure_code
+        finding.recommendation.ai_generated = True
+    db.commit()
+    return ai_response
 
-@router.post("/scans/{scan_id}/review", response_model=CodeReviewResponse)
-def review_code(
-    scan_id: str,
+
+@router.post("/analyze", response_model=CodeReviewResponse)
+@limiter.limit("20/minute")
+def analyze_code(
+    request: Request,
     payload: CodeReviewRequest,
-    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> CodeReviewResponse:
-    _owned_scan(db, scan_id, current_user)
     try:
         return SecureCodeLM(get_settings()).review_code(payload.language, payload.source)
     except SecureCodeLMUnavailable as exc:
@@ -105,8 +129,42 @@ def review_code(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+@router.post("/scans/{scan_id}/review", response_model=CodeReviewResponse)
+@limiter.limit("20/minute")
+def review_code(
+    request: Request,
+    scan_id: str,
+    payload: CodeReviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CodeReviewResponse:
+    scan = _owned_scan(db, scan_id, current_user)
+    existing_findings = [
+        {
+            "rule_id": item.rule_id,
+            "vulnerability_type": item.vulnerability_type,
+            "severity": item.severity,
+            "file_name": item.file_name,
+            "line_number": item.line_number,
+        }
+        for item in scan.vulnerabilities
+    ]
+    try:
+        return SecureCodeLM(get_settings()).review_code(
+            payload.language,
+            payload.source,
+            existing_findings=existing_findings,
+        )
+    except SecureCodeLMUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except AIResponseValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @router.post("/scans/{scan_id}/summary", response_model=SecuritySummaryResponse)
+@limiter.limit("20/minute")
 def summarize_scan(
+    request: Request,
     scan_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

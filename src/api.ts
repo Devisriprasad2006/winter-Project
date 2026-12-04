@@ -137,6 +137,14 @@ export async function reviewCodeAI(scanId: string, language: string, source: str
   return response.data
 }
 
+export async function analyzeCodeAI(language: string, source: string) {
+  const response = await api.post('/api/v1/ai/analyze', {
+    language: language.toLowerCase(),
+    source,
+  })
+  return response.data
+}
+
 export async function summarizeScanAI(scanId: string) {
   const response = await api.post(
     `/api/v1/ai/scans/${encodeURIComponent(scanId)}/summary`,

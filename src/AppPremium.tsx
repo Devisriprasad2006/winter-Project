@@ -119,7 +119,7 @@ function mapBackendFinding(finding: {
   code_snippet: string | null
   status: string
   scanner_source?: string
-  recommendation?: { secure_recommendation?: string; explanation?: string; impact?: string; ai_generated?: boolean }
+  recommendation?: { secure_recommendation?: string; explanation?: string; impact?: string; corrected_code?: string | null; ai_generated?: boolean }
 }): Finding {
   const severity = severities.find((item) => item.toLowerCase() === String(finding.severity).toLowerCase()) ?? 'Low'
   return {
@@ -140,6 +140,7 @@ function mapBackendFinding(finding: {
     description: finding.recommendation?.explanation || finding.description,
     vulnerable: finding.code_snippet || '',
     secure: finding.recommendation?.secure_recommendation || 'Review this finding and apply a framework-specific secure implementation.',
+    correctedCode: finding.recommendation?.corrected_code ?? undefined,
     scannerSource: finding.scanner_source,
     aiGenerated: finding.recommendation?.ai_generated,
     impact: finding.recommendation?.impact,
@@ -154,6 +155,7 @@ function mapScanStatus(status: string): ScanRecord['status'] {
   switch (status) {
     case 'pending': return 'Pending'
     case 'processing': return 'Processing'
+    case 'completed': return 'Completed'
     case 'partially_completed': return 'Partially completed'
     case 'failed': return 'Failed'
     default: return 'Unknown'
@@ -701,7 +703,7 @@ function VulnerabilityDetail() {
         </div>
         <section className="panel code-comparison"><PanelTitle title="Code comparison" subtitle={`Example at ${finding.file}:${finding.line}`} />
           <CodeBlock label="Vulnerable pattern" tone="vulnerable" code={finding.vulnerable} copied={copied === 'Vulnerable example'} onCopy={() => copyCode(finding.vulnerable, 'Vulnerable example')} />
-          <CodeBlock label="Safer example" tone="secure" code={finding.secure} copied={copied === 'Safer example'} onCopy={() => copyCode(finding.secure, 'Safer example')} />
+          <CodeBlock label="Safer example" tone="secure" code={aiExplanation?.secure_code || finding.correctedCode || finding.secure} copied={copied === 'Safer example'} onCopy={() => copyCode(aiExplanation?.secure_code || finding.correctedCode || finding.secure, 'Safer example')} />
           <p className="code-disclaimer">Code examples are illustrative only. Adapt them to your framework and review before use.</p>
         </section>
       </div>

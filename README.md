@@ -65,7 +65,11 @@ Copy `.env.example` to `.env`. Important variables:
 - `FRONTEND_URL`: comma-separated explicit CORS origins
 - `MAX_UPLOAD_SIZE`
 - `SCAN_TIMEOUT`
-- `LLM_PROVIDER`: `none` or `ollama`
+- `LLM_PROVIDER`: `none`, `gemini`, or `ollama`
+- `LLM_MODEL`: optional unified model override
+- `GEMINI_API_KEY`: server-side Google AI Studio API key; never put it in `VITE_*` variables
+- `GEMINI_MODEL`: default `gemini-3.5-flash-lite`
+- `GEMINI_TIMEOUT_SECONDS`: request timeout in seconds (default `30`)
 - `OLLAMA_BASE_URL`
 - `OLLAMA_MODEL`
 - `OLLAMA_API_KEY`: server-side Ollama Cloud API key; never put it in `VITE_*` variables

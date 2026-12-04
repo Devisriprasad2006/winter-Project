@@ -22,11 +22,32 @@ class Settings(BaseModel):
     access_token_expire_minutes: int = Field(default=60, ge=1, le=1440)
     max_upload_size: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     scan_timeout: int = Field(default=120, ge=10, le=600)
-    llm_provider: Literal["none", "ollama", "hosted"] = "none"
+    llm_provider: Literal["none", "ollama", "gemini", "hosted"] = "none"
+    llm_model: str | None = None
     ollama_base_url: str = "https://ollama.com/v1"
     ollama_model: str = "deepseek-v4.1-flash"
     ollama_api_key: str | None = None
     ollama_timeout_seconds: int = Field(default=30, ge=5, le=180)
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_api_key: str | None = None
+    gemini_timeout_seconds: int = Field(default=30, ge=5, le=180)
+
+    @property
+    def is_ai_enabled(self) -> bool:
+        return self.llm_provider != "none"
+
+    @property
+    def active_llm_provider(self) -> Literal["none", "ollama", "gemini"]:
+        if self.llm_provider == "none":
+            return "none"
+        if self.llm_provider == "gemini":
+            return "gemini"
+        if self.llm_provider == "ollama":
+            return "ollama"
+        if self.gemini_api_key and not self.ollama_api_key:
+            return "gemini"
+        return "ollama"
 
     @field_validator("jwt_secret_key")
     @classmethod
@@ -98,6 +119,23 @@ def get_settings() -> Settings:
         "FRONTEND_URL",
         "http://localhost:5173,http://127.0.0.1:5173",
     )
+    raw_provider = os.getenv("LLM_PROVIDER", "none").strip().lower()
+    provider_aliases = {
+        "google": "gemini",
+        "google_ai_studio": "gemini",
+        "google-ai-studio": "gemini",
+        "aistudio": "gemini",
+    }
+    llm_provider = provider_aliases.get(raw_provider, raw_provider)
+    llm_model = os.getenv("LLM_MODEL") or None
+    ollama_model = os.getenv("OLLAMA_MODEL") or llm_model or "deepseek-v4.1-flash"
+    gemini_model = os.getenv("GEMINI_MODEL") or llm_model or "gemini-3.5-flash-lite"
+    gemini_api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or None
+    gemini_timeout = int(
+        os.getenv("GEMINI_TIMEOUT_SECONDS")
+        or os.getenv("LLM_TIMEOUT_SECONDS")
+        or "30"
+    )
     return Settings(
         app_env=os.getenv("APP_ENV", "development"),
         api_v1_prefix=os.getenv("API_V1_PREFIX", "/api/v1"),
@@ -112,9 +150,17 @@ def get_settings() -> Settings:
         access_token_expire_minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60")),
         max_upload_size=int(os.getenv("MAX_UPLOAD_SIZE", str(10 * 1024 * 1024))),
         scan_timeout=int(os.getenv("SCAN_TIMEOUT", "120")),
-        llm_provider=os.getenv("LLM_PROVIDER", "none").lower(),
+        llm_provider=llm_provider,
+        llm_model=llm_model,
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "https://ollama.com/v1"),
-        ollama_model=os.getenv("OLLAMA_MODEL", "deepseek-v4.1-flash"),
+        ollama_model=ollama_model,
         ollama_api_key=os.getenv("OLLAMA_API_KEY") or None,
         ollama_timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "30")),
+        gemini_base_url=os.getenv(
+            "GEMINI_BASE_URL",
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
+        gemini_model=gemini_model,
+        gemini_api_key=gemini_api_key,
+        gemini_timeout_seconds=gemini_timeout,
     )
