@@ -7,7 +7,7 @@ if (!import.meta.env.DEV && !apiBaseUrl) {
 
 export const api = axios.create({
   baseURL: apiBaseUrl || 'http://127.0.0.1:8000',
-  timeout: 30_000,
+  timeout: 65_000,
 })
 
 export function setAccessToken(token: string | null) {

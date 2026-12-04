@@ -23,7 +23,12 @@ def get_engine() -> Engine:
     settings = get_settings()
     database_url = normalize_database_url(settings.database_url)
     connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    return create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
+    return create_engine(
+        database_url,
+        connect_args=connect_args,
+        pool_pre_ping=True,
+        pool_recycle=300,
+    )
 
 
 engine = get_engine()
