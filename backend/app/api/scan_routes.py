@@ -2,6 +2,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,6 +19,8 @@ from backend.app.services.ai.secure_code_lm import (
 )
 from backend.app.services.ai.response_validator import AIResponseValidationError
 from backend.app.services.ai.security_context import extract_code_context
+from backend.app.scanner.dependency_scanner import MANIFEST_FILES, scan_dependencies
+from backend.app.scanner.github_scanner import GitHubScanError, fetch_github_repository_sources
 from backend.app.scanner.scanner_manager import scan_source
 from backend.app.services.risk_service import RISK_FORMULA, calculate_risk_score
 
@@ -62,7 +65,10 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
             filename = source_item["filename"]
             source_lines = source.splitlines()
             total_lines += len(source_lines)
-            result = scan_source(source, language, filename, settings.scan_timeout)
+            if filename.lower() in MANIFEST_FILES:
+                result = scan_dependencies(filename, source)
+            else:
+                result = scan_source(source, language, filename, settings.scan_timeout)
             all_warnings.extend(result["warnings"])
 
             existing_keys: set[tuple[str, str, int]] = set()
@@ -254,8 +260,8 @@ async def start_scan(
     for file in files:
         safe_filename = _safe_filename(file.filename, "uploaded-source")
         extension = Path(safe_filename).suffix.lower()
-        if extension != SUPPORTED[normalized_language]:
-            raise HTTPException(status_code=400, detail=f"File must use the {SUPPORTED[normalized_language]} extension")
+        if extension != SUPPORTED[normalized_language] and safe_filename.lower() not in MANIFEST_FILES:
+            raise HTTPException(status_code=400, detail=f"File must use the {SUPPORTED[normalized_language]} extension or be a supported manifest")
         content = await file.read(settings.max_upload_size + 1)
         if not content:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
@@ -303,6 +309,55 @@ async def start_scan(
     db.commit()
     db.refresh(scan)
     background_tasks.add_task(process_scan, scan.id, source_items, normalized_language)
+    return scan
+
+
+class GitHubScanRequest(BaseModel):
+    repo_url: str = Field(min_length=10, max_length=300)
+    branch: str = Field(default="main", min_length=1, max_length=120)
+    language: str = Field(pattern="^(java|python)$")
+    authorization_confirmed: bool
+    github_token: str | None = Field(default=None, max_length=256)
+
+
+@router.post("/github", response_model=ScanResponse, status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit("5/minute")
+def start_github_scan(
+    request: Request,
+    payload: GitHubScanRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Scan:
+    if not payload.authorization_confirmed:
+        raise HTTPException(status_code=400, detail="Explicit repository scan authorization is required")
+    settings = get_settings()
+    try:
+        source_items = fetch_github_repository_sources(
+            repo_url=payload.repo_url,
+            branch=payload.branch,
+            language=payload.language,
+            max_total_bytes=settings.max_upload_size,
+            github_token=payload.github_token,
+        )
+    except GitHubScanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    total_lines = sum(len(item["source"].splitlines()) for item in source_items)
+    repo_label = payload.repo_url.rstrip("/").rsplit("/", 2)[-2:]
+    scan_filename = f"{'/'.join(repo_label)}@{payload.branch}"[:255]
+
+    scan = Scan(
+        user_id=current_user.id,
+        filename=scan_filename,
+        programming_language=payload.language.lower(),
+        status="pending",
+        lines_of_code=total_lines,
+    )
+    db.add(scan)
+    db.commit()
+    db.refresh(scan)
+    background_tasks.add_task(process_scan, scan.id, source_items, payload.language.lower())
     return scan
 
 

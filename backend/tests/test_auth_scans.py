@@ -652,3 +652,167 @@ def test_disabled_provider_ignores_present_gemini_key(
         json={"language": "python", "source": "print('hi')\n"},
     )
     assert analyze_resp.status_code == 503
+
+
+def test_password_reset_change_password_and_account_deletion_isolation(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.api import auth_routes
+
+    sent_tokens: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        auth_routes,
+        "send_password_reset_email",
+        lambda email, token: sent_tokens.append((email, token)) or True,
+    )
+
+    user_a_headers = _authenticated_headers(client, "user-a-reset@example.com")
+    user_b_headers = _authenticated_headers(client, "user-b-keep@example.com")
+
+    # Unknown email still returns generic 200 without dispatching token
+    unknown_resp = client.post(
+        "/api/v1/auth/password-reset/request",
+        json={"email": "does-not-exist@example.com"},
+    )
+    assert unknown_resp.status_code == 200
+    assert sent_tokens == []
+
+    # Valid email dispatches token; confirm updates password and invalidates reuse
+    reset_req = client.post(
+        "/api/v1/auth/password-reset/request",
+        json={"email": "user-a-reset@example.com"},
+    )
+    assert reset_req.status_code == 200
+    assert len(sent_tokens) == 1
+    token = sent_tokens[0][1]
+
+    confirm = client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": "Brand-New-Password-123!"},
+    )
+    assert confirm.status_code == 200
+
+    # Token cannot be reused
+    reuse = client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": "Another-Password-123!"},
+    )
+    assert reuse.status_code == 400
+
+    # Old password fails, new password succeeds
+    assert client.post(
+        "/api/v1/auth/login",
+        json={"email": "user-a-reset@example.com", "password": "A-secure-password-123"},
+    ).status_code == 401
+    login_new = client.post(
+        "/api/v1/auth/login",
+        json={"email": "user-a-reset@example.com", "password": "Brand-New-Password-123!"},
+    )
+    assert login_new.status_code == 200
+    user_a_headers = {"Authorization": f"Bearer {login_new.json()['access_token']}"}
+
+    # Authenticated change password
+    assert client.post(
+        "/api/v1/auth/change-password",
+        headers=user_a_headers,
+        json={"current_password": "Brand-New-Password-123!", "new_password": "Third-Password-123!"},
+    ).status_code == 200
+
+    # Create scans for both accounts and verify multi-user isolation & deletion safety
+    scan_a = client.post(
+        "/api/v1/scans",
+        headers=user_a_headers,
+        data={"language": "python", "code": "password = 'user-a-secret'\n"},
+    )
+    scan_b = client.post(
+        "/api/v1/scans",
+        headers=user_b_headers,
+        data={"language": "python", "code": "password = 'user-b-secret'\n"},
+    )
+    assert scan_a.status_code == 202
+    assert scan_b.status_code == 202
+
+    # Wrong password for deletion is rejected
+    assert client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers=user_a_headers,
+        json={"password": "wrong-password"},
+    ).status_code == 401
+
+    # Valid password deletes user A, invalidates JWT, and preserves user B's data
+    assert client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers=user_a_headers,
+        json={"password": "Third-Password-123!"},
+    ).status_code == 204
+    assert client.get("/api/v1/auth/me", headers=user_a_headers).status_code == 401
+    assert len(client.get("/api/v1/history", headers=user_b_headers).json()) == 1
+
+
+def test_dependency_manifest_upload_and_github_repository_scan(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = _authenticated_headers(client, "phase2-advanced@example.com")
+
+    # Upload requirements.txt manifest
+    dep_scan = client.post(
+        "/api/v1/scans",
+        headers=headers,
+        data={"language": "python", "code": ""},
+        files=[("files", ("requirements.txt", b"flask==2.2.0\n", "text/plain"))],
+    )
+    assert dep_scan.status_code == 202
+    dep_results = client.get(f"/api/v1/scans/{dep_scan.json()['id']}/results", headers=headers)
+    assert dep_results.status_code == 200
+    assert any(
+        item["scanner_source"] == "dependency" and item["rule_id"] == "CVE-2023-30861"
+        for item in dep_results.json()["findings"]
+    )
+
+    # GitHub scan requires authorization_confirmed=true and valid https://github.com/ URL
+    assert client.post(
+        "/api/v1/scans/github",
+        headers=headers,
+        json={
+            "repo_url": "https://github.com/example/repo",
+            "branch": "main",
+            "language": "python",
+            "authorization_confirmed": False,
+        },
+    ).status_code == 400
+
+    assert client.post(
+        "/api/v1/scans/github",
+        headers=headers,
+        json={
+            "repo_url": "http://169.254.169.254/latest/meta-data",
+            "branch": "main",
+            "language": "python",
+            "authorization_confirmed": True,
+        },
+    ).status_code == 400
+
+    monkeypatch.setattr(
+        scan_routes,
+        "fetch_github_repository_sources",
+        lambda **kwargs: [{"filename": "app.py", "source": "password = 'repo-secret-value'\n"}],
+    )
+    gh_scan = client.post(
+        "/api/v1/scans/github",
+        headers=headers,
+        json={
+            "repo_url": "https://github.com/example/repo",
+            "branch": "main",
+            "language": "python",
+            "authorization_confirmed": True,
+        },
+    )
+    assert gh_scan.status_code == 202
+    assert gh_scan.json()["filename"] == "example/repo@main"
+    gh_results = client.get(f"/api/v1/scans/{gh_scan.json()['id']}/results", headers=headers)
+    assert gh_results.status_code == 200
+    assert gh_results.json()["findings"]

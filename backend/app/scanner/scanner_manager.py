@@ -31,6 +31,85 @@ def _snippet(lines: list[str], line_number: int) -> str:
     return lines[line_number - 1].strip()[:500]
 
 
+_ADVANCED_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str, str], ...] = (
+    (
+        re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
+        "SEC-GOOGLE-001",
+        "Exposed Credentials",
+        "High",
+        "A Google API key appears to be hardcoded in source code. Move it to server-side environment variables.",
+    ),
+    (
+        re.compile(r"AKIA[0-9A-Z]{16}"),
+        "SEC-AWS-001",
+        "Exposed Credentials",
+        "Critical",
+        "An AWS access key ID appears to be hardcoded in source code. Rotate the key and use IAM roles or env vars.",
+    ),
+    (
+        re.compile(r"(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+        "SEC-GITHUB-001",
+        "Exposed Credentials",
+        "Critical",
+        "A GitHub personal access token appears to be hardcoded in source code. Revoke and externalize the token.",
+    ),
+    (
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+        "SEC-KEY-001",
+        "Exposed Private Key",
+        "Critical",
+        "A private cryptographic key header appears in source code. Remove private keys from source repositories.",
+    ),
+    (
+        re.compile(r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?)://[^:\s\"']+:[^@\s\"']+@[^\s\"']+"),
+        "SEC-DBURL-001",
+        "Exposed Database Credentials",
+        "High",
+        "A database connection string with embedded credentials appears in source code. Load DATABASE_URL from env vars.",
+    ),
+    (
+        re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+        "SEC-JWT-001",
+        "Exposed Credentials",
+        "High",
+        "A hardcoded JSON Web Token (JWT) appears in source code.",
+    ),
+    (
+        re.compile(r"(?:sk_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})"),
+        "SEC-TOKEN-001",
+        "Exposed Credentials",
+        "Critical",
+        "A live service token appears to be hardcoded in source code. Revoke and store in a secret manager.",
+    ),
+)
+
+
+def _mask_secret(line: str, pattern: re.Pattern[str]) -> str:
+    return pattern.sub("[REDACTED_SECRET]", line.strip())[:500]
+
+
+def _secret_findings(source: str, filename: str) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    for line_number, line in enumerate(source.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+            continue
+        for pattern, rule_id, vuln_type, severity, description in _ADVANCED_SECRET_PATTERNS:
+            if pattern.search(stripped):
+                findings.append({
+                    "rule_id": rule_id,
+                    "vulnerability_type": vuln_type,
+                    "severity": severity,
+                    "file_name": filename,
+                    "line_number": line_number,
+                    "code_snippet": _mask_secret(stripped, pattern),
+                    "description": description,
+                    "scanner_source": "secret-scanner",
+                    "status": "confirmed",
+                })
+    return findings
+
+
 def _custom_findings(language: str, source: str, filename: str) -> list[dict[str, Any]]:
     lines = source.splitlines()
     findings: list[dict[str, Any]] = []
@@ -203,6 +282,7 @@ def scan_source(source: str, language: str, filename: str, timeout: int = 120) -
     warnings: list[str] = []
 
     findings.extend(_custom_findings(language, source, filename))
+    findings.extend(_secret_findings(source, filename))
 
     with tempfile.TemporaryDirectory(prefix="sca-") as temp_dir:
         path = Path(temp_dir) / filename

@@ -164,3 +164,35 @@ def test_missing_external_scanners_are_reported_as_partial(monkeypatch: pytest.M
     assert result["findings"] == []
     assert any("Semgrep is not installed" in warning for warning in result["warnings"])
     assert any("Bandit is not installed" in warning for warning in result["warnings"])
+
+
+def test_advanced_secret_scanner_detects_and_masks_exposed_secrets() -> None:
+    from backend.app.scanner.scanner_manager import _secret_findings
+
+    source = (
+        "google_key = 'AIzaSyTestFakeKey123456789012345'\n"
+        "gh_pat = 'ghp_abcdefghijklmnopqrstuvwxyz123456'\n"
+        "db = 'postgresql://admin:supersecret@db.example.com/app'\n"
+    )
+    findings = _secret_findings(source, "secrets.py")
+    assert {item["rule_id"] for item in findings} == {"SEC-GOOGLE-001", "SEC-GITHUB-001", "SEC-DBURL-001"}
+    assert all("[REDACTED_SECRET]" in item["code_snippet"] for item in findings)
+    assert all("supersecret" not in item["code_snippet"] for item in findings)
+
+
+def test_dependency_scanner_detects_vulnerable_python_and_java_packages() -> None:
+    from backend.app.scanner.dependency_scanner import scan_dependencies
+
+    py_result = scan_dependencies("requirements.txt", "flask==2.2.0\npyyaml==5.4.1\nrequests==2.32.3\n")
+    assert {item["rule_id"] for item in py_result["findings"]} == {"CVE-2023-30861", "CVE-2020-14343"}
+    assert all(item["scanner_source"] == "dependency" for item in py_result["findings"])
+
+    java_result = scan_dependencies(
+        "pom.xml",
+        "<project><dependencies><dependency>"
+        "<groupId>org.apache.logging.log4j</groupId>"
+        "<artifactId>log4j-core</artifactId>"
+        "<version>2.14.1</version>"
+        "</dependency></dependencies></project>",
+    )
+    assert [item["rule_id"] for item in java_result["findings"]] == ["CVE-2021-44228"]

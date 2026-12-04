@@ -32,6 +32,11 @@ class Settings(BaseModel):
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str | None = None
     gemini_timeout_seconds: int = Field(default=30, ge=5, le=180)
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str | None = None
 
     @property
     def is_ai_enabled(self) -> bool:
@@ -163,4 +168,9 @@ def get_settings() -> Settings:
         gemini_model=gemini_model,
         gemini_api_key=gemini_api_key,
         gemini_timeout_seconds=gemini_timeout,
+        smtp_host=os.getenv("SMTP_HOST") or None,
+        smtp_port=int(os.getenv("SMTP_PORT", "587")),
+        smtp_username=os.getenv("SMTP_USERNAME") or None,
+        smtp_password=os.getenv("SMTP_PASSWORD") or None,
+        smtp_from_email=os.getenv("SMTP_FROM_EMAIL") or None,
     )

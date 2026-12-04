@@ -89,10 +89,18 @@ def download_report(scan_id: str, db: Session = Depends(get_db), current_user: U
                 Paragraph(f"Scanner: {escape(finding.scanner_source)}", styles["Normal"]),
                 Paragraph(escape(finding.description), styles["Normal"]),
                 Paragraph(
-                    "AI-generated recommendation"
+                    "AI-generated explanation & recommendation"
                     if finding.recommendation and finding.recommendation.ai_generated
                     else "Fallback recommendation",
                     styles["Normal"],
+                ),
+                *(
+                    [
+                        Paragraph(f"Explanation: {escape(finding.recommendation.explanation)}", styles["Normal"]),
+                        Paragraph(f"Impact: {escape(finding.recommendation.impact)}", styles["Normal"]),
+                    ]
+                    if finding.recommendation and finding.recommendation.ai_generated
+                    else []
                 ),
                 Paragraph(
                     escape(

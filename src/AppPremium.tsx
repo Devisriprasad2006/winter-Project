@@ -13,11 +13,13 @@ import {
 } from './appData'
 import type { Finding, Preferences, ScanRecord, Severity } from './appData'
 import {
-  login, register, startScan, getScan, getHistory, getDashboard,
+  login, register, startScan, startGitHubScan, getScan, getHistory, getDashboard,
   getAllVulnerabilities, me, deleteScan, updateVulnerabilityStatus, getReportPreview,
   downloadReport, setAccessToken, explainFindingAI, summarizeScanAI, updateProfile,
+  requestPasswordReset, confirmPasswordReset, changePassword, deleteAccount,
 } from './api'
 import './premium.css'
+import { PrivacyPolicyPage, TermsOfServicePage } from './legal/LegalPages'
 
 const LandingPage = lazy(() =>
   import('./landing/LandingPage').then((module) => ({ default: module.LandingPage })),
@@ -403,13 +405,17 @@ function NewScan() {
   const [files, setFiles] = useState<File[]>([])
   const [progress, setProgress] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [repoUrl, setRepoUrl] = useState('')
+  const [repoBranch, setRepoBranch] = useState('main')
+  const [repoAuthorized, setRepoAuthorized] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   function acceptFiles(incoming: FileList | File[]) {
     const accepted: File[] = []
+    const manifests = new Set(['requirements.txt', 'pyproject.toml', 'pom.xml', 'build.gradle'])
     Array.from(incoming).forEach((file) => {
       const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
-      if (!['java', 'py'].includes(extension)) {
+      if (!['java', 'py'].includes(extension) && !manifests.has(file.name.toLowerCase())) {
         addToast(`${file.name}: unsupported file type.`, 'error')
       } else if (file.size > 10 * 1024 * 1024) {
         addToast(`${file.name}: files must be 10 MB or smaller.`, 'error')
@@ -486,8 +492,8 @@ function NewScan() {
           <label className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
             <span className="upload-icon"><Upload size={23} /></span><b>Drop source files here</b><span>or choose files from your device</span>
             <span className="button secondary browse-button">Browse files</span>
-            <small>Java and Python · 10 MB max per file</small>
-            <input ref={inputRef} type="file" accept=".java,.py" multiple onChange={onFileChange} />
+            <small>Java, Python &amp; manifests (requirements.txt, pom.xml, etc.) · 10 MB max</small>
+            <input ref={inputRef} type="file" accept=".java,.py,.txt,.toml,.xml,.gradle" multiple onChange={onFileChange} />
           </label>
           {files.length > 0 && <div className="uploaded-files"><div className="uploaded-heading"><b>Selected files</b><span>{files.length}</span></div>{files.map((file, index) => <div className="uploaded-file" key={`${file.name}-${file.size}-${index}`}><FileCode2 size={16} /><div><b>{file.name}</b><span>{(file.size / 1024).toFixed(1)} KB · {file.type || 'Source file'}</span></div><button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}><X size={15} /></button></div>)}</div>}
         </section>
@@ -496,11 +502,52 @@ function NewScan() {
             <select className="select-control language-select" value={language} onChange={(event) => setLanguage(event.target.value)} aria-label="Source language">{languageOptions.map((option) => <option key={option}>{option}</option>)}</select>
           </div>
           <div className="editor-wrap"><Suspense fallback={<div className="editor-loading">Loading code editor…</div>}><Editor height="390px" language={language.toLowerCase() === 'typescript' ? 'typescript' : language.toLowerCase()} value={code} onChange={(value) => setCode(value ?? '')} theme="vs-dark" options={{ fontSize: 13, minimap: { enabled: false }, padding: { top: 16 }, scrollBeyondLastLine: false, wordWrap: 'on', automaticLayout: true }} /></Suspense></div>
-          <div className="editor-footnote"><Shield size={14} /> Uploaded source is processed only for the requested scan and is not executed.</div>
+          <div className="editor-footnote"><Shield size={14} /> Uploaded source is processed only for the requested scan and is not executed. By running a scan, you confirm authorization under our <Link to="/terms">Terms</Link> and <Link to="/privacy">Privacy Policy</Link>.</div>
         </section>
       </div>
       {progress !== null ? <section className="scan-progress" aria-live="polite"><div className="progress-icon"><Activity size={19} /></div><div className="progress-body"><div className="progress-heading"><b>{stage}</b><span>{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div><small>Static analysis is in progress</small></div></section> :
         <div className="scan-submit"><span>Previous scans: {scans.length}</span><button className="button primary" type="button" onClick={runRealScan}><Zap size={16} /> Run scan <ChevronRight size={16} /></button></div>}
+      <section className="panel" style={{ marginTop: 18, padding: 20 }}>
+        <div className="step-heading"><span className="step-number">3</span><div><b>Scan a public GitHub repository</b><small>Fetch up to 20 matching source/manifest files without cloning or executing code</small></div></div>
+        <div className="form-grid" style={{ marginTop: 12 }}>
+          <label>Repository URL<input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repo" /></label>
+          <label>Branch or commit<input value={repoBranch} onChange={(e) => setRepoBranch(e.target.value)} placeholder="main" /></label>
+        </div>
+        <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+            <input type="checkbox" checked={repoAuthorized} onChange={(e) => setRepoAuthorized(e.target.checked)} />
+            I confirm I am authorized to scan this repository.
+          </label>
+          <button
+            type="button"
+            className="button secondary"
+            disabled={progress !== null || !repoUrl.trim() || !repoAuthorized}
+            onClick={async () => {
+              setProgress(25)
+              try {
+                const pending = await startGitHubScan(repoUrl.trim(), repoBranch.trim() || 'main', language, repoAuthorized)
+                setProgress(65)
+                let scan = pending
+                const deadline = Date.now() + 180_000
+                while (Date.now() < deadline) {
+                  await new Promise((resolve) => window.setTimeout(resolve, 1000))
+                  scan = await getScan(pending.id)
+                  if (!['pending', 'processing'].includes(scan.status)) break
+                }
+                await refreshData()
+                setProgress(100)
+                navigate(`/results/${scan.id}`)
+              } catch (err) {
+                setProgress(null)
+                const detail = (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
+                addToast(detail || 'GitHub repository scan failed.', 'error')
+              }
+            }}
+          >
+            Scan GitHub repository
+          </button>
+        </div>
+      </section>
     </Layout>
   )
 }
@@ -937,7 +984,12 @@ function Reports() {
 
 function SettingsPage() {
   const { preferences, setPreferences, addToast } = useApp()
+  const navigate = useNavigate()
   const [saved, setSaved] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [deletePassword, setDeletePassword] = useState('')
+  const [accountBusy, setAccountBusy] = useState(false)
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!preferences.name.trim()) {
@@ -976,6 +1028,64 @@ function SettingsPage() {
         </section>
         <div className="settings-actions"><button type="button" className="button secondary" onClick={resetSettings}>Reset to defaults</button><button type="submit" className="button primary">{saved ? <Check size={16} /> : null}{saved ? 'Saved' : 'Save preferences'}</button></div>
       </form>
+      <div className="settings-layout" style={{ marginTop: 20 }}>
+        <section className="panel settings-section">
+          <div className="settings-section-head"><div className="settings-icon"><Shield size={17} /></div><div><h2>Security & account management</h2><p>Update your password or permanently delete your account and scan history.</p></div></div>
+          <div className="form-grid">
+            <label>Current password<input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" /></label>
+            <label>New password (12+ chars)<input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" minLength={12} /></label>
+          </div>
+          <div style={{ marginTop: 12, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={accountBusy || !currentPassword || newPassword.length < 12}
+              onClick={async () => {
+                setAccountBusy(true)
+                try {
+                  await changePassword(currentPassword, newPassword)
+                  setCurrentPassword('')
+                  setNewPassword('')
+                  addToast('Password updated successfully.', 'success')
+                } catch {
+                  addToast('Could not update password. Verify your current password.', 'error')
+                } finally {
+                  setAccountBusy(false)
+                }
+              }}
+            >
+              Update password
+            </button>
+          </div>
+          <div className="side-divider" style={{ margin: '18px 0' }} />
+          <div className="form-grid">
+            <label>Confirm password to delete account<input type="password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} placeholder="Enter your password" /></label>
+          </div>
+          <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <small>Deleting your account permanently removes all scans, findings, and reports.</small>
+            <button
+              type="button"
+              className="button danger"
+              disabled={accountBusy || !deletePassword}
+              onClick={async () => {
+                setAccountBusy(true)
+                try {
+                  await deleteAccount(deletePassword)
+                  setAccessToken(null)
+                  window.dispatchEvent(new Event('auth:logout'))
+                  navigate('/')
+                } catch {
+                  addToast('Could not delete account. Verify your password.', 'error')
+                } finally {
+                  setAccountBusy(false)
+                }
+              }}
+            >
+              Delete account
+            </button>
+          </div>
+        </section>
+      </div>
     </Layout>
   )
 }
@@ -1020,21 +1130,37 @@ function AuthGate({
 }: {
   onAuthenticated: () => void
   initialError: string
-  initialMode?: 'login' | 'register'
+  initialMode?: 'login' | 'register' | 'reset'
 }) {
   const navigate = useNavigate()
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode)
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>(initialMode)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [resetToken, setResetToken] = useState('')
+  const [notice, setNotice] = useState('')
   const [error, setError] = useState(initialError)
   const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     setError('')
+    setNotice('')
     setBusy(true)
     try {
+      if (mode === 'reset') {
+        if (resetToken.trim()) {
+          await confirmPasswordReset(resetToken.trim(), password)
+          setNotice('Password reset complete. You can now sign in.')
+          setMode('login')
+          setPassword('')
+          setResetToken('')
+        } else {
+          const result = await requestPasswordReset(email)
+          setNotice(result.message || 'If an account exists for this email, reset instructions were issued.')
+        }
+        return
+      }
       if (mode === 'register') await register(name, email, password)
       await login(email, password)
       onAuthenticated()
@@ -1054,20 +1180,43 @@ function AuthGate({
           <div className="brandmark"><ShieldCheck size={22} /></div>
           <div className="brandcopy"><b>SECURE</b><span>CODE ANALYZER</span></div>
         </div>
-        <h1 style={{ margin: '0 0 8px' }}>{mode === 'login' ? 'Sign in' : 'Create account'}</h1>
-        <p style={{ marginBottom: 20 }}>Use the local backend to access your private scans.</p>
+        <h1 style={{ margin: '0 0 8px' }}>
+          {mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Reset password'}
+        </h1>
+        <p style={{ marginBottom: 20 }}>
+          {mode === 'reset'
+            ? 'Request a reset token via email or confirm a reset with your token.'
+            : 'Use the backend API to access your private scans.'}
+        </p>
         <form onSubmit={submit} style={{ display: 'grid', gap: 12 }}>
           {mode === 'register' && <input className="select-control" value={name} onChange={(event) => setName(event.target.value)} placeholder="Display name" required />}
-          <input className="select-control" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" required />
-          <input className="select-control" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password (12+ characters)" minLength={12} required />
+          {(mode === 'login' || mode === 'register' || (mode === 'reset' && !resetToken.trim())) && (
+            <input className="select-control" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" required={mode !== 'reset' || !resetToken.trim()} />
+          )}
+          {mode === 'reset' && (
+            <input className="select-control" value={resetToken} onChange={(event) => setResetToken(event.target.value)} placeholder="Reset token (if you already have one)" />
+          )}
+          {(mode !== 'reset' || resetToken.trim().length > 0) && (
+            <input className="select-control" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={mode === 'reset' ? 'New password (12+ characters)' : 'Password (12+ characters)'} minLength={12} required />
+          )}
+          {notice && <div className="demo-notice compact"><CheckCircle2 size={15} /><span>{notice}</span></div>}
           {error && <div className="demo-notice compact"><AlertTriangle size={15} /><span>{error}</span></div>}
-          <button className="button primary" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
-          <button className="text-button" type="button" onClick={() => { setError(''); setMode(mode === 'login' ? 'register' : 'login') }}>
+          <button className="button primary" type="submit" disabled={busy}>
+            {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : resetToken.trim() ? 'Confirm password reset' : 'Request reset'}
+          </button>
+          {mode === 'login' && (
+            <button className="text-button" type="button" onClick={() => { setError(''); setNotice(''); setMode('reset') }}>
+              Forgot password?
+            </button>
+          )}
+          <button className="text-button" type="button" onClick={() => { setError(''); setNotice(''); setMode(mode === 'login' ? 'register' : 'login') }}>
             {mode === 'login' ? 'Create a new account' : 'Already have an account? Sign in'}
           </button>
-          <Link className="text-button" to="/" style={{ textAlign: 'center', textDecoration: 'none' }}>
-            Back to home
-          </Link>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 14, fontSize: 12 }}>
+            <Link className="text-button" to="/" style={{ textDecoration: 'none' }}>Back to home</Link>
+            <Link className="text-button" to="/privacy" style={{ textDecoration: 'none' }}>Privacy</Link>
+            <Link className="text-button" to="/terms" style={{ textDecoration: 'none' }}>Terms</Link>
+          </div>
         </form>
       </section>
     </div>
@@ -1249,6 +1398,8 @@ function App() {
               </Suspense>
             }
           />
+          <Route path="/privacy" element={<PrivacyPolicyPage />} />
+          <Route path="/terms" element={<TermsOfServicePage />} />
           <Route
             path="/login"
             element={
@@ -1311,6 +1462,8 @@ function App() {
           <Route path="/reports" element={<Reports />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/help" element={<Help />} />
+          <Route path="/privacy" element={<PrivacyPolicyPage />} />
+          <Route path="/terms" element={<TermsOfServicePage />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>

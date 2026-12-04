@@ -428,9 +428,11 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
             </div>
 
             <div className="footer-col">
-              <h4>Account</h4>
+              <h4>Account & Legal</h4>
               <Link to={loginPath}>{isAuthenticated ? 'Workspace Dashboard' : 'Login'}</Link>
               <Link to={startPath}>{isAuthenticated ? 'New Security Scan' : 'Create Account'}</Link>
+              <Link to="/privacy">Privacy Policy</Link>
+              <Link to="/terms">Terms of Service</Link>
             </div>
           </div>
 

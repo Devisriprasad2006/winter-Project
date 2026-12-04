@@ -17,11 +17,11 @@ def dashboard(db: Session = Depends(get_db), current_user: User = Depends(get_cu
     scans = list(db.scalars(
         select(Scan).where(Scan.user_id == current_user.id).order_by(Scan.created_at.desc())
     ))
-    findings = [
-        finding
-        for scan in scans
-        for finding in db.scalars(select(Vulnerability).where(Vulnerability.scan_id == scan.id))
-    ]
+    findings = list(db.scalars(
+        select(Vulnerability)
+        .join(Vulnerability.scan)
+        .where(Vulnerability.scan.has(user_id=current_user.id))
+    ))
     severity_counts = Counter(finding.severity.lower() for finding in findings)
     language_counts = Counter(scan.programming_language for scan in scans)
 
@@ -36,6 +36,7 @@ def dashboard(db: Session = Depends(get_db), current_user: User = Depends(get_cu
             activity[key] += 1
 
     completed = [scan for scan in scans if scan.status in {"completed", "partially_completed"}]
+    failed = [scan for scan in scans if scan.status == "failed"]
     average_score = round(sum(scan.risk_score for scan in completed) / len(completed)) if completed else 0
     return {
         "total_scans": len(scans),
@@ -49,6 +50,7 @@ def dashboard(db: Session = Depends(get_db), current_user: User = Depends(get_cu
         },
         "language_distribution": dict(language_counts),
         "completed_scans": len(completed),
+        "failed_scans": len(failed),
         "recent_scans": [
             {
                 "id": scan.id,

@@ -55,6 +55,31 @@ export async function updateProfile(name: string) {
   return response.data
 }
 
+export async function requestPasswordReset(email: string) {
+  const response = await api.post('/api/v1/auth/password-reset/request', { email })
+  return response.data
+}
+
+export async function confirmPasswordReset(token: string, newPassword: string) {
+  const response = await api.post('/api/v1/auth/password-reset/confirm', {
+    token,
+    new_password: newPassword,
+  })
+  return response.data
+}
+
+export async function changePassword(currentPassword: string, newPassword: string) {
+  const response = await api.post('/api/v1/auth/change-password', {
+    current_password: currentPassword,
+    new_password: newPassword,
+  })
+  return response.data
+}
+
+export async function deleteAccount(password: string) {
+  await api.delete('/api/v1/auth/me', { data: { password } })
+}
+
 export async function startScan(language: string, code: string, files: File[] = []) {
   const form = new FormData()
   form.set('language', language)
@@ -62,6 +87,21 @@ export async function startScan(language: string, code: string, files: File[] = 
   files.forEach((file) => form.append('files', file))
   const response = await api.post('/api/v1/scans', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return response.data
+}
+
+export async function startGitHubScan(
+  repoUrl: string,
+  branch: string,
+  language: string,
+  authorizationConfirmed: boolean,
+) {
+  const response = await api.post('/api/v1/scans/github', {
+    repo_url: repoUrl,
+    branch,
+    language: language.toLowerCase(),
+    authorization_confirmed: authorizationConfirmed,
   })
   return response.data
 }

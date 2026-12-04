@@ -76,7 +76,7 @@ def test_initial_migration_creates_schema_without_removing_existing_users(
     assert connection.execute("SELECT name FROM users WHERE id = 'existing-user'").fetchone()[0] == "Existing User"
     assert connection.execute("SELECT filename FROM scans WHERE id = 'existing-scan'").fetchone()[0] == "app.py"
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"scans", "vulnerabilities", "recommendations", "alembic_version"}.issubset(tables)
+    assert {"scans", "vulnerabilities", "recommendations", "password_reset_tokens", "alembic_version"}.issubset(tables)
     scan_columns = {row[1] for row in connection.execute("PRAGMA table_info(scans)")}
     recommendation_columns = {row[1] for row in connection.execute("PRAGMA table_info(recommendations)")}
     assert "ai_status" in scan_columns
@@ -85,7 +85,7 @@ def test_initial_migration_creates_schema_without_removing_existing_users(
     assert connection.execute(
         "SELECT ai_generated FROM recommendations WHERE id = 'existing-recommendation'"
     ).fetchone()[0] == 0
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261203_01"
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261204_02"
     connection.close()
 
     with pytest.raises(RuntimeError, match="Automatic rollback is disabled"):
@@ -108,8 +108,8 @@ def test_fresh_migration_creates_schema_and_blocks_destructive_downgrade(
 
     connection = sqlite3.connect(database_path)
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"users", "scans", "vulnerabilities", "recommendations", "alembic_version"}.issubset(tables)
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261203_01"
+    assert {"users", "scans", "vulnerabilities", "recommendations", "password_reset_tokens", "alembic_version"}.issubset(tables)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261204_02"
     connection.close()
 
     with pytest.raises(RuntimeError, match="Automatic rollback is disabled"):
