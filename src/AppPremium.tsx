@@ -1,6 +1,6 @@
 import { lazy, Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, Dispatch, DragEvent, FormEvent, ReactNode, SetStateAction } from 'react'
-import { BrowserRouter, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import {
   Activity, AlertTriangle, ArrowUpDown, BarChart3, Bell, BookOpen, Check,
   CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clipboard, ClipboardCheck,
@@ -18,6 +18,7 @@ import {
   downloadReport, setAccessToken, explainFindingAI, summarizeScanAI, updateProfile,
 } from './api'
 import './premium.css'
+import { LandingPage } from './landing/LandingPage'
 
 const Editor = lazy(() => import('@monaco-editor/react'))
 const DistributionChart = lazy(() => import('./AnalyticsCharts').then((module) => ({ default: module.DistributionChart })))
@@ -1009,8 +1010,17 @@ function Help() {
   )
 }
 
-function AuthGate({ onAuthenticated, initialError }: { onAuthenticated: () => void; initialError: string }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+function AuthGate({
+  onAuthenticated,
+  initialError,
+  initialMode = 'login',
+}: {
+  onAuthenticated: () => void
+  initialError: string
+  initialMode?: 'login' | 'register'
+}) {
+  const navigate = useNavigate()
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -1025,6 +1035,7 @@ function AuthGate({ onAuthenticated, initialError }: { onAuthenticated: () => vo
       if (mode === 'register') await register(name, email, password)
       await login(email, password)
       onAuthenticated()
+      navigate('/', { replace: true })
     } catch (caught) {
       const detail = (caught as { response?: { data?: { detail?: string } } }).response?.data?.detail
       setError(detail || 'Authentication failed. Check the backend and try again.')
@@ -1051,6 +1062,9 @@ function AuthGate({ onAuthenticated, initialError }: { onAuthenticated: () => vo
           <button className="text-button" type="button" onClick={() => { setError(''); setMode(mode === 'login' ? 'register' : 'login') }}>
             {mode === 'login' ? 'Create a new account' : 'Already have an account? Sign in'}
           </button>
+          <Link className="text-button" to="/" style={{ textAlign: 'center', textDecoration: 'none' }}>
+            Back to home
+          </Link>
         </form>
       </section>
     </div>
@@ -1221,13 +1235,55 @@ function App() {
     return <div className="app-shell" role="status" style={{ display: 'grid', placeItems: 'center' }}>Validating your session…</div>
   }
   if (!authenticated) {
-    return <AuthGate initialError={authError} onAuthenticated={() => { setAuthError(''); setAuthenticated(true) }} />
+    return (
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<LandingPage isAuthenticated={false} />} />
+          <Route
+            path="/login"
+            element={
+              <AuthGate
+                key="login"
+                initialMode="login"
+                initialError={authError}
+                onAuthenticated={() => { setAuthError(''); setAuthenticated(true) }}
+              />
+            }
+          />
+          <Route
+            path="/register"
+            element={
+              <AuthGate
+                key="register"
+                initialMode="register"
+                initialError={authError}
+                onAuthenticated={() => { setAuthError(''); setAuthenticated(true) }}
+              />
+            }
+          />
+          <Route
+            path="*"
+            element={
+              <AuthGate
+                key="fallback-login"
+                initialMode="login"
+                initialError={authError}
+                onAuthenticated={() => { setAuthError(''); setAuthenticated(true) }}
+              />
+            }
+          />
+        </Routes>
+      </BrowserRouter>
+    )
   }
   return (
     <AppContext.Provider value={contextValue}>
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Overview />} />
+          <Route path="/landing" element={<LandingPage isAuthenticated />} />
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/register" element={<Navigate to="/" replace />} />
           <Route path="/scan" element={<NewScan />} />
           <Route path="/results" element={<Results />} />
           <Route path="/results/:scanId" element={<Results />} />

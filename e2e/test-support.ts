@@ -9,6 +9,7 @@ export async function registerAndLogin(page: Page) {
   }
 
   await page.goto('/')
+  await page.getByRole('link', { name: 'Login' }).first().click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   await page.getByRole('button', { name: 'Create a new account' }).click()
   await page.getByPlaceholder('Display name').fill(credentials.name)
