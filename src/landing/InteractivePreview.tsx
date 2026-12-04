@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { Activity, ShieldAlert, Sparkles } from 'lucide-react'
 import { demoDashboardStats, demoFindings } from './landingData'
@@ -6,7 +6,31 @@ import { demoDashboardStats, demoFindings } from './landingData'
 export function InteractivePreview() {
   const prefersReducedMotion = useReducedMotion()
   const [selectedId, setSelectedId] = useState(demoFindings[0].id)
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const activeFinding = demoFindings.find((item) => item.id === selectedId) ?? demoFindings[0]
+
+  function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (index + 1) % demoFindings.length
+        break
+      case 'ArrowLeft':
+        nextIndex = (index - 1 + demoFindings.length) % demoFindings.length
+        break
+      case 'Home':
+        nextIndex = 0
+        break
+      case 'End':
+        nextIndex = demoFindings.length - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    setSelectedId(demoFindings[nextIndex].id)
+    tabRefs.current[nextIndex]?.focus()
+  }
 
   return (
     <motion.section
@@ -68,11 +92,16 @@ export function InteractivePreview() {
                   return (
                     <button
                       key={finding.id}
+                      ref={(element) => { tabRefs.current[demoFindings.indexOf(finding)] = element }}
                       type="button"
                       role="tab"
+                      id={`preview-tab-${finding.id}`}
+                      aria-controls="preview-panel"
                       aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
                       className={`preview-finding-row ${selected ? 'active' : ''}`}
                       onClick={() => setSelectedId(finding.id)}
+                      onKeyDown={(event) => handleTabKeyDown(event, demoFindings.indexOf(finding))}
                     >
                       <div className="finding-row-top">
                         <span className={`sev-dot ${finding.severity.toLowerCase()}`} />
@@ -102,7 +131,13 @@ export function InteractivePreview() {
               </div>
             </div>
 
-            <div className="preview-right" role="tabpanel">
+            <div
+              id="preview-panel"
+              className="preview-right"
+              role="tabpanel"
+              aria-labelledby={`preview-tab-${activeFinding.id}`}
+              tabIndex={0}
+            >
               <div className="preview-detail-head">
                 <div className="detail-title-group">
                   <ShieldAlert size={17} className="icon-cyan" />

@@ -17,6 +17,7 @@ export async function registerAndLogin(page: Page) {
   await page.getByPlaceholder('Password (12+ characters)').fill(credentials.password)
   await page.getByRole('button', { name: 'Create account' }).click()
   await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Security overview' })).toBeVisible()
 
   return credentials
 }

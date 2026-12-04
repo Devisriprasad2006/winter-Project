@@ -39,9 +39,8 @@ const previewLines: CodeLine[] = [
 
 export function HeroScanPreview() {
   const prefersReducedMotion = useReducedMotion()
-  const [scanStage, setScanStage] = useState<'scanning' | 'complete'>(
-    prefersReducedMotion ? 'complete' : 'scanning',
-  )
+  const [scanStage, setScanStage] = useState<'scanning' | 'complete'>('scanning')
+  const visibleScanStage = prefersReducedMotion ? 'complete' : scanStage
 
   useEffect(() => {
     if (prefersReducedMotion) return
@@ -59,7 +58,7 @@ export function HeroScanPreview() {
         transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
       >
         <ShieldAlert size={14} className="icon-amber" />
-        <span>2 Threats Detected</span>
+        <span>2 Sample Findings</span>
       </motion.div>
 
       <motion.div
@@ -67,8 +66,10 @@ export function HeroScanPreview() {
         animate={prefersReducedMotion ? undefined : { y: [0, 6, 0] }}
         transition={{ duration: 5.2, repeat: Infinity, ease: 'easeInOut' }}
       >
-        <CheckCircle2 size={14} className="icon-emerald" />
-        <span>{scanStage === 'complete' ? 'Scan Completed · 62/100' : 'Analyzing Data Flow…'}</span>
+        {visibleScanStage === 'complete'
+          ? <CheckCircle2 size={14} className="icon-emerald" />
+          : <Sparkles size={14} className="icon-cyan" />}
+        <span>{visibleScanStage === 'complete' ? 'Demo scan complete · 62/100' : 'Demo analysis in progress…'}</span>
       </motion.div>
 
       <div className="hero-code-card">
@@ -81,7 +82,7 @@ export function HeroScanPreview() {
           <span className="hero-filename">report_exporter.py</span>
           <span className="hero-scanner-pill">
             <Sparkles size={12} />
-            SAST + Gemini AI
+            Demo · SAST + Gemini AI
           </span>
         </div>
 

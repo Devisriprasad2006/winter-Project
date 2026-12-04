@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { MotionConfig, motion, useReducedMotion } from 'framer-motion'
 import {
@@ -40,6 +40,7 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
   const prefersReducedMotion = useReducedMotion()
   const [scrolled, setScrolled] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   const startPath = isAuthenticated ? '/scan' : '/register'
   const loginPath = isAuthenticated ? '/' : '/login'
@@ -52,6 +53,18 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
+
+  useEffect(() => {
+    if (!mobileOpen) return
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMobileOpen(false)
+        menuButtonRef.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [mobileOpen])
 
   function scrollToSection(sectionId: string) {
     setMobileOpen(false)
@@ -109,8 +122,10 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
               <button
                 type="button"
                 className="landing-menu-btn"
+                ref={menuButtonRef}
                 aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
                 aria-expanded={mobileOpen}
+                aria-controls="landing-mobile-navigation"
                 onClick={() => setMobileOpen((current) => !current)}
               >
                 {mobileOpen ? <X size={20} /> : <Menu size={20} />}
@@ -118,8 +133,12 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
             </div>
           </div>
 
-          {mobileOpen && (
-            <nav className="landing-mobile-menu" aria-label="Mobile navigation">
+          <nav
+            id="landing-mobile-navigation"
+            className="landing-mobile-menu"
+            aria-label="Mobile navigation"
+            hidden={!mobileOpen}
+          >
               <a href="#features" onClick={(e) => { e.preventDefault(); scrollToSection('features') }}>
                 Features
               </a>
@@ -140,8 +159,7 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
                   {isAuthenticated ? 'Open Scanner' : 'Get Started'}
                 </Link>
               </div>
-            </nav>
-          )}
+          </nav>
         </header>
 
         <main id="top">
@@ -223,7 +241,7 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
           </section>
 
           {/* Trusted Technology Strip */}
-          <section className="tech-strip" aria-label="Core platform technologies">
+          <section id="technology" className="tech-strip" aria-label="Core platform technologies">
             <div className="section-container">
               <p className="tech-strip-label">POWERED BY VERIFIED OPEN-SOURCE & AI TECHNOLOGIES</p>
               <div className="tech-strip-grid">
@@ -308,7 +326,7 @@ export function LandingPage({ isAuthenticated = false }: LandingPageProps) {
           </section>
 
           {/* AI Capabilities */}
-          <section id="technology" className="landing-section" aria-labelledby="ai-heading">
+          <section id="ai" className="landing-section" aria-labelledby="ai-heading">
             <div className="section-container ai-layout">
               <motion.div
                 className="ai-copy"

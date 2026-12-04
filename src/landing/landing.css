@@ -6,6 +6,11 @@
   font-family: 'DM Sans', Inter, 'Segoe UI', sans-serif;
 }
 
+.landing-page section[id],
+.landing-footer {
+  scroll-margin-top: 88px;
+}
+
 .section-container {
   width: min(1180px, calc(100% - 32px));
   margin: 0 auto;
@@ -186,6 +191,10 @@
   background: #0c1421;
 }
 
+.landing-mobile-menu[hidden] {
+  display: none;
+}
+
 .landing-mobile-menu a {
   padding: 8px 4px;
   color: #cbd5e1;
@@ -255,9 +264,15 @@
 .hero-grid {
   position: relative;
   display: grid;
-  grid-template-columns: 1.04fr 0.96fr;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
   align-items: center;
   gap: 44px;
+}
+
+.hero-grid > *,
+.ai-layout > *,
+.preview-grid > * {
+  min-width: 0;
 }
 
 .hero-pill {
@@ -488,7 +503,7 @@
 .tech-strip-label {
   margin: 0 0 16px;
   text-align: center;
-  color: #64748b;
+  color: #8492a5;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 1.4px;
@@ -708,7 +723,7 @@
 
 .preview-grid {
   display: grid;
-  grid-template-columns: 0.92fr 1.08fr;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
   gap: 0;
 }
 
@@ -749,6 +764,11 @@
   background: #141f30;
 }
 
+.preview-finding-row:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+}
+
 .finding-row-top {
   display: flex;
   align-items: center;
@@ -770,6 +790,7 @@
 .sev-dot.critical { background: #ef4444; }
 .sev-dot.high { background: #f97316; }
 .sev-dot.medium { background: #f59e0b; }
+.sev-dot.low { background: #22c55e; }
 
 .sev-badge {
   padding: 2px 7px;
@@ -1084,7 +1105,7 @@
   justify-content: space-between;
   gap: 12px;
   padding-top: 20px;
-  color: #64748b;
+  color: #8492a5;
   font-size: 12px;
 }
 
@@ -1093,7 +1114,7 @@
   .hero-grid,
   .ai-layout,
   .preview-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .preview-left {
@@ -1124,8 +1145,11 @@
     display: none;
   }
 
-  .landing-menu-btn,
-  .landing-mobile-menu {
+  .landing-menu-btn {
+    display: flex;
+  }
+
+  .landing-mobile-menu:not([hidden]) {
     display: flex;
   }
 
@@ -1133,13 +1157,47 @@
     padding: 40px 0 54px;
   }
 
+  .hero-copy h1 {
+    font-size: clamp(28px, 8vw, 32px);
+    line-height: 1.1;
+    letter-spacing: -0.035em;
+  }
+
+  .landing-section {
+    padding: 62px 0;
+  }
+
+  .section-head {
+    margin-bottom: 30px;
+  }
+
   .features-grid,
   .steps-timeline,
-  .ai-cards-grid,
+  .ai-cards-grid {
+    grid-template-columns: 1fr;
+  }
+
   .tech-strip-grid,
   .preview-kpis,
   .footer-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .preview-kpi.severity-pills,
+  .footer-brand {
+    grid-column: 1 / -1;
+  }
+
+  .tech-chip:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .cta-section {
+    padding: 28px 0 62px;
+  }
+
+  .landing-footer {
+    padding: 38px 0 24px;
   }
 
   .cta-banner {

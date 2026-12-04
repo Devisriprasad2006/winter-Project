@@ -4,6 +4,10 @@ import { registerAndLogin } from './test-support'
 
 test('uploads multiple Python files, reviews findings, and verifies persisted history', async ({ page }) => {
   await registerAndLogin(page)
+  await page.getByRole('link', { name: 'Vulnerabilities' }).click()
+  await expect(page.getByRole('heading', { name: 'Vulnerabilities', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Security Analytics' }).click()
+  await expect(page.getByRole('heading', { name: 'Security analytics', exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'New Scan' }).click()
   await page.getByLabel('Source language').selectOption('Python')
   await page.locator('input[type="file"]').setInputFiles([

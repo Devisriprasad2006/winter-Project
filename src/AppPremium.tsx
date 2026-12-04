@@ -18,7 +18,10 @@ import {
   downloadReport, setAccessToken, explainFindingAI, summarizeScanAI, updateProfile,
 } from './api'
 import './premium.css'
-import { LandingPage } from './landing/LandingPage'
+
+const LandingPage = lazy(() =>
+  import('./landing/LandingPage').then((module) => ({ default: module.LandingPage })),
+)
 
 const Editor = lazy(() => import('@monaco-editor/react'))
 const DistributionChart = lazy(() => import('./AnalyticsCharts').then((module) => ({ default: module.DistributionChart })))
@@ -1238,7 +1241,14 @@ function App() {
     return (
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<LandingPage isAuthenticated={false} />} />
+          <Route
+            path="/"
+            element={
+              <Suspense fallback={<div className="app-shell" role="status" style={{ display: 'grid', placeItems: 'center' }}>Loading Secure Code Analyzer…</div>}>
+                <LandingPage isAuthenticated={false} />
+              </Suspense>
+            }
+          />
           <Route
             path="/login"
             element={
@@ -1281,7 +1291,14 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Overview />} />
-          <Route path="/landing" element={<LandingPage isAuthenticated />} />
+          <Route
+            path="/landing"
+            element={
+              <Suspense fallback={<div className="app-shell" role="status" style={{ display: 'grid', placeItems: 'center' }}>Loading Secure Code Analyzer…</div>}>
+                <LandingPage isAuthenticated />
+              </Suspense>
+            }
+          />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/register" element={<Navigate to="/" replace />} />
           <Route path="/scan" element={<NewScan />} />
