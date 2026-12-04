@@ -68,14 +68,16 @@ class GeminiProvider(AIProvider):
             with request.urlopen(req, timeout=self.timeout) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
-            if exc.code == 429:
+            if exc.code in (429, 503):
                 import time
                 time.sleep(1.0)
                 try:
                     with request.urlopen(req, timeout=self.timeout) as retry_resp:
                         result = json.loads(retry_resp.read().decode("utf-8"))
                 except HTTPError as retry_exc:
-                    raise GeminiProviderError("Google AI Studio rate limit or quota exceeded") from retry_exc
+                    if retry_exc.code == 429:
+                        raise GeminiProviderError("Google AI Studio rate limit or quota exceeded") from retry_exc
+                    raise GeminiProviderError(f"Google AI Studio request failed with HTTP {retry_exc.code}") from retry_exc
             elif exc.code in (401, 403):
                 raise GeminiProviderError("Google AI Studio rejected the configured API key") from exc
             elif exc.code == 404:
