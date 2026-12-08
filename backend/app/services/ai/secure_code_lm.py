@@ -57,9 +57,15 @@ class SecureCodeLM:
         language: str,
         source_context: str,
         existing_findings: list[dict[str, object]] | None = None,
+        file_name: str | None = None,
     ) -> CodeReviewResponse:
         numbered_redacted = format_numbered_source(source_context, max_chars=12000)
-        prompt = code_review_prompt(language, numbered_redacted, existing_findings)
+        prompt = code_review_prompt(
+            language,
+            numbered_redacted,
+            existing_findings,
+            file_name,
+        )
         try:
             raw = self.provider.generate([
                 {

@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.database.connection import Base
@@ -77,6 +77,7 @@ class Recommendation(Base):
     impact: Mapped[str] = mapped_column(Text, nullable=False)
     secure_recommendation: Mapped[str] = mapped_column(Text, nullable=False)
     corrected_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    analysis_details: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     ai_generated: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
 

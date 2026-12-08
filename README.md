@@ -94,10 +94,10 @@ python -m alembic upgrade head
 python -m alembic current
 ```
 
-The initial migration creates missing tables and adds AI metadata columns without dropping
-existing tables or data. It can register an already initialized SQLite database and preserve its
-records. The baseline migration intentionally refuses automatic downgrade because it cannot know
-which tables predated Alembic; restore a verified backup or add a forward migration instead.
+Migrations create missing tables and add report/AI metadata columns without dropping existing
+tables or data. They can register an already initialized SQLite database and preserve its records.
+The baseline migration intentionally refuses automatic downgrade because it cannot know which
+tables predated Alembic; restore a verified backup or add a forward migration instead.
 
 ## Google Gemini (Google AI Studio)
 
@@ -123,7 +123,18 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_TIMEOUT_SECONDS=30
 ```
 
-Core static scanning, findings, risk scores, dashboards, and PDF reports continue to work when `LLM_PROVIDER=none` or when Gemini is unavailable; AI-dependent endpoints return HTTP `503` and scans fall back cleanly to deterministic recommendations.
+Core static scanning, findings, risk scores, dashboards, and PDF reports continue to work when `LLM_PROVIDER=none` or when Gemini is unavailable; AI-dependent endpoints return HTTP `503` and scans retain deterministic, vulnerability-specific report analysis.
+
+Finding analysis is requested with the language, rule, severity, file, line, scanner observation,
+and redacted surrounding source. Structured responses are validated before persistence. Reports
+distinguish potential findings from confirmed scanner results and include root cause, conditional
+attack scenarios, exploitation conditions, remediation steps, code examples, and verified references.
+Rule-specific fallback guidance remains available when AI is disabled or fails; generated code
+examples should still be reviewed against the full application and its dependencies.
+
+PDF reports use vector charts, severity-prioritized findings, repeating page furniture, wrapped code
+blocks, and pagination-aware continuation markers. The report preview and PDF download remain
+authenticated and scoped to the requesting user's scan.
 
 **Security note**: Keep `GEMINI_API_KEY` strictly on the backend (in `.env` locally or in Render's secret environment variables). Never place API keys in frontend source files or any `VITE_*` variable, as Vite embeds `VITE_*` values into client-side browser bundles.
 

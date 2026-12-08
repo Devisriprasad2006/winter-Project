@@ -125,6 +125,36 @@ def test_gemini_empty_or_blocked_candidates_raise_provider_error() -> None:
         provider.generate([{"role": "user", "content": "test"}])
 
 
+def test_gemini_retries_one_transient_service_error() -> None:
+    provider = GeminiProvider(Settings(llm_provider="gemini", gemini_api_key="test-key"))
+    calls = 0
+
+    class Response:
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}'
+
+    def fake_urlopen(*args: object, **kwargs: object) -> Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise HTTPError("https://example.test", 503, "unavailable", None, None)
+        return Response()
+
+    with patch("backend.app.services.ai.gemini_provider.time.sleep"), patch(
+        "backend.app.services.ai.gemini_provider.request.urlopen",
+        side_effect=fake_urlopen,
+    ):
+        assert provider.generate([{"role": "user", "content": "test"}]) == "ok"
+
+    assert calls == 2
+
+
 def test_provider_factory_and_env_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("backend.app.core.config.load_dotenv", lambda *args, **kwargs: False)
     monkeypatch.setenv("LLM_PROVIDER", "google")

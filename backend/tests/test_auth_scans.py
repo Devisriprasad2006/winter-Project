@@ -498,6 +498,7 @@ def test_ai_disabled_status_and_fallback_keep_static_scanning_available(client: 
     finding = results.json()["findings"][0]
     assert finding["recommendation"]["ai_generated"] is False
     assert finding["recommendation"]["secure_recommendation"]
+    assert "secret manager" in finding["recommendation"]["secure_recommendation"].lower()
     explanation = client.post(
         f"/api/v1/ai/findings/{finding['id']}/explain",
         headers=headers,
@@ -614,6 +615,9 @@ def test_gemini_scan_enriches_findings_detects_candidates_and_persists_explanati
         assert ssrf["vulnerability_type"] == "Server-Side Request Forgery"
         assert ssrf["status"] == "potential"
         assert ssrf["recommendation"]["corrected_code"] == "safe_fetch(target_url)"
+        assert ssrf["recommendation"]["analysis_details"]["root_cause"]
+        assert ssrf["recommendation"]["analysis_details"]["attack_scenario"]
+        assert ssrf["recommendation"]["analysis_details"]["steps_to_fix"]
 
         custom_finding = next(item for item in findings if item["scanner_source"] == "custom")
         explain_resp = client.post(

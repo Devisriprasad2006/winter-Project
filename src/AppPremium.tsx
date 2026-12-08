@@ -905,8 +905,20 @@ function Reports() {
       line: number
       description: string
       scanner_source: string
+      rule_id: string
+      status: string
       recommendation: string | null
       ai_generated: boolean
+      code_snippet: string | null
+      corrected_code: string | null
+      analysis_details: {
+        root_cause?: string
+        why_vulnerable?: string
+        attack_scenario?: string
+        exploitation_conditions?: string
+        security_best_practices?: string[]
+        steps_to_fix?: string[]
+      } | null
     }>
     }
     error?: string
@@ -972,7 +984,7 @@ function Reports() {
           <div className="report-cover"><div className="report-brand"><ShieldCheck size={21} /><span>SECURE CODE ANALYZER</span></div><Badge tone="medium">SCANNER REPORT</Badge><h2>Security scan report</h2><p>{preview?.filename ?? scan.name}</p><span>Scan {scan.id} · {formatDate(scan.date)}</span></div>
           <div className="report-body"><div className="report-summary"><div><span>Estimated risk</span><b>{preview?.risk_score ?? scan.score}<small>/100</small></b></div><div><span>Total findings</span><b>{scanFindings.length}</b></div><div><span>Language</span><b className="report-lang">{preview?.language ?? scan.lang}</b></div></div>
             <h3>Severity breakdown</h3><div className="report-severity">{severities.map((severity) => <div key={severity}><i style={{ background: severityColor[severity] }} /><span>{severity}</span><b>{counts[severity]}</b></div>)}</div>
-            <h3>Findings and remediation</h3>{preview.findings.length ? <div className="report-findings">{preview.findings.map((finding, index) => <div className="report-finding" key={`${finding.file}-${finding.line}-${index}`}><div><Badge tone={finding.severity.toLowerCase()}>{finding.severity}</Badge><b>{finding.type}</b></div><span>{finding.file}:{finding.line} · {finding.scanner_source}</span><p>{finding.description}</p>{finding.recommendation && <p><b>{finding.ai_generated ? 'AI recommendation:' : 'Recommendation:'}</b> {finding.recommendation}</p>}</div>)}</div> : <p>No scanner findings were reported for this scan.</p>}
+            <h3>Findings and remediation</h3>{preview.findings.length ? <div className="report-findings">{preview.findings.map((finding, index) => <div className="report-finding" key={`${finding.file}-${finding.line}-${index}`}><div><Badge tone={finding.severity.toLowerCase()}>{finding.severity}</Badge><b>{finding.type}</b></div><span>{finding.file}:{finding.line} · {finding.scanner_source} · {finding.rule_id} · {finding.status}</span><p><b>Vulnerability description:</b> {finding.description}</p>{finding.analysis_details?.root_cause && <p><b>Root cause:</b> {finding.analysis_details.root_cause}</p>}{finding.analysis_details?.why_vulnerable && <p><b>Why vulnerable:</b> {finding.analysis_details.why_vulnerable}</p>}{finding.analysis_details?.attack_scenario && <p><b>Conditional attack scenario:</b> {finding.analysis_details.attack_scenario}</p>}{finding.analysis_details?.exploitation_conditions && <p><b>Exploitation conditions:</b> {finding.analysis_details.exploitation_conditions}</p>}{finding.recommendation && <p><b>{finding.ai_generated ? 'AI recommendation:' : 'Recommendation:'}</b> {finding.recommendation}</p>}{finding.analysis_details?.steps_to_fix && finding.analysis_details.steps_to_fix.length > 0 && <ol>{finding.analysis_details.steps_to_fix.map((step, stepIndex) => <li key={`${stepIndex}-${step}`}>{step}</li>)}</ol>}{finding.code_snippet && <pre className="report-finding-code"><b>Vulnerable code</b>{'\n'}{finding.code_snippet}</pre>}{finding.corrected_code && <pre className="report-finding-code secure"><b>Corrected secure code</b>{'\n'}{finding.corrected_code}</pre>}</div>)}</div> : <p>No scanner findings were reported for this scan.</p>}
             <div className="report-footnote"><AlertTriangle size={15} /> Scanner findings may be incomplete or false positives. This report is not a guarantee of security.</div>
             <button type="button" className="text-button" onClick={() => navigate(`/results/${scan.id}`)}>Open full scan results <ChevronRight size={15} /></button>
           </div>

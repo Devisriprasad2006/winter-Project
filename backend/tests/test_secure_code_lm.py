@@ -8,6 +8,7 @@ from backend.app.services.ai.response_validator import (
     parse_finding_response,
     parse_summary_response,
 )
+from backend.app.services.ai.prompt_templates import finding_explanation_prompt
 from backend.app.services.ai.security_context import (
     extract_code_context,
     format_numbered_source,
@@ -78,6 +79,28 @@ def test_secure_code_lm_accepts_valid_scanner_anchored_response() -> None:
     assert result.severity == "High"
 
 
+def test_finding_prompt_includes_context_and_structured_analysis_requirements() -> None:
+    prompt = finding_explanation_prompt(
+        {
+            "language": "java",
+            "vulnerability_type": "Command Injection",
+            "rule_id": "JAVA-CMD-001",
+            "severity": "High",
+            "file_name": "Runner.java",
+            "line_number": 19,
+            "status": "open",
+            "description": "A command is built from potentially untrusted input.",
+        },
+        "L19: Runtime.getRuntime().exec(command);",
+    )
+
+    assert '"language": "java"' in prompt
+    assert '"line_number": 19' in prompt
+    assert '"attack_scenario"' in prompt
+    assert '"steps_to_fix"' in prompt
+    assert "Do not invent additional findings" in prompt
+
+
 def test_secure_code_lm_wraps_provider_failure() -> None:
     lm = SecureCodeLM(Settings(ollama_api_key="test-key"))
     with patch.object(lm.provider, "generate", side_effect=OllamaProviderError("model missing")):
@@ -102,14 +125,22 @@ def test_secure_code_lm_uses_gemini_provider_for_vulnerability_analysis() -> Non
         '"secure_code":"fetch_allowlisted_url(url)","confidence":"high"}]}\n'
         '```'
     )
-    with patch.object(lm.provider, "generate", return_value=review_json):
-        review = lm.review_code("python", "import requests\ndef fetch(url):\n    return requests.get(url)\n")
+    with patch.object(lm.provider, "generate", return_value=review_json) as generate:
+        review = lm.review_code(
+            "python",
+            "import requests\ndef fetch(url):\n    return requests.get(url)\n",
+            file_name="fetcher.py",
+        )
     assert review.ai_generated is True
     assert len(review.candidates) == 1
     assert review.candidates[0].vulnerability_type == "Server-Side Request Forgery"
     assert review.candidates[0].severity == "High"
     assert review.candidates[0].confidence == "High"
     assert review.candidates[0].line_number == 3
+    review_prompt = generate.call_args.args[0][1]["content"]
+    assert 'File: "fetcher.py"' in review_prompt
+    assert '"attack_scenario"' in review_prompt
+    assert '"steps_to_fix"' in review_prompt
 
 
 def test_validator_rejects_malformed_review_and_summary() -> None:

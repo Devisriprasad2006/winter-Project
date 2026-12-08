@@ -19,6 +19,7 @@ from backend.app.services.ai.secure_code_lm import (
 )
 from backend.app.services.ai.response_validator import AIResponseValidationError
 from backend.app.services.ai.security_context import extract_code_context
+from backend.app.services.ai.rule_based_analysis import build_rule_based_analysis
 from backend.app.scanner.dependency_scanner import MANIFEST_FILES, scan_dependencies
 from backend.app.scanner.github_scanner import GitHubScanError, fetch_github_repository_sources
 from backend.app.scanner.scanner_manager import scan_source
@@ -96,22 +97,85 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                 db.add(finding)
                 db.flush()
                 ai_generated = False
-                recommendation_data = {
-                    "explanation": item["description"],
-                    "impact": "The finding may enable a security impact when attacker-controlled data reaches this code path.",
-                    "secure_recommendation": "Review the surrounding data flow and apply framework-provided safe APIs.",
-                    "corrected_code": None,
+                context = extract_code_context(source, int(item["line_number"]))
+                analysis_input = {
+                    **item,
+                    "language": language,
+                    "file_name": filename,
+                    "line_number": int(item["line_number"]),
                 }
+                recommendation_data = build_rule_based_analysis(
+                    analysis_input,
+                    language,
+                    context,
+                )
                 if lm is not None:
                     ai_attempted = True
                     try:
-                        context = extract_code_context(source, int(item["line_number"]))
-                        ai_response = lm.explain_finding(item, context)
+                        ai_response = lm.explain_finding(analysis_input, context)
+                        fallback_cwe = recommendation_data["cwe_id"]
+                        ai_cwe = ai_response.cwe_id
+                        ai_cwe = (
+                            ai_cwe.upper()
+                            if ai_cwe and fallback_cwe and ai_cwe.upper() == fallback_cwe
+                            else None
+                        )
                         recommendation_data = {
                             "explanation": ai_response.summary,
                             "impact": ai_response.impact,
-                            "secure_recommendation": ai_response.recommendation,
-                            "corrected_code": ai_response.secure_code,
+                            "recommendation": (
+                                recommendation_data["recommendation"]
+                                if recommendation_data["safe_remediation_override"]
+                                else ai_response.recommendation
+                            ),
+                            "corrected_code": (
+                                recommendation_data["corrected_code"]
+                                if recommendation_data["safe_remediation_override"]
+                                else ai_response.secure_code
+                                or recommendation_data["corrected_code"]
+                            ),
+                            "analysis_details": {
+                                **ai_response.model_dump(),
+                                "secure_code": (
+                                    recommendation_data["secure_code"]
+                                    if recommendation_data["safe_remediation_override"]
+                                    else ai_response.secure_code
+                                    or recommendation_data["secure_code"]
+                                ),
+                                "secure_code_source": (
+                                    recommendation_data["secure_code_source"]
+                                    if recommendation_data["secure_code"]
+                                    else "AI-generated; review before use"
+                                    if ai_response.secure_code
+                                    else "unavailable"
+                                ),
+                                "cwe_id": ai_cwe or fallback_cwe,
+                                "why_vulnerable": (
+                                    ai_response.why_vulnerable
+                                    or build_rule_based_analysis(
+                                        analysis_input,
+                                        language,
+                                        context,
+                                    )["why_vulnerable"]
+                                ),
+                                "attack_scenario": (
+                                    ai_response.attack_scenario
+                                    or recommendation_data["attack_scenario"]
+                                ),
+                                "exploitation_conditions": (
+                                    ai_response.exploitation_conditions
+                                    or recommendation_data["exploitation_conditions"]
+                                ),
+                                "steps_to_fix": (
+                                    ai_response.steps_to_fix
+                                    or recommendation_data["steps_to_fix"]
+                                ),
+                                "security_best_practices": (
+                                    ai_response.security_best_practices
+                                    or recommendation_data["security_best_practices"]
+                                ),
+                                "references": recommendation_data["references"],
+                            },
                         }
                         ai_generated = True
                         ai_succeeded = True
@@ -127,8 +191,9 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                     vulnerability_id=finding.id,
                     explanation=recommendation_data["explanation"],
                     impact=recommendation_data["impact"],
-                    secure_recommendation=recommendation_data["secure_recommendation"],
+                    secure_recommendation=recommendation_data["recommendation"],
                     corrected_code=recommendation_data["corrected_code"],
+                    analysis_details=recommendation_data,
                     ai_generated=ai_generated,
                 ))
 
@@ -139,12 +204,17 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                         language,
                         source,
                         existing_findings=result["findings"],
+                        file_name=filename,
                     )
                     ai_succeeded = True
                     for candidate in review.candidates:
-                        line_num = candidate.line_number or 1
-                        if source_lines:
-                            line_num = max(1, min(line_num, len(source_lines)))
+                        line_num = candidate.line_number
+                        if line_num is None or line_num < 1 or line_num > len(source_lines):
+                            logger.warning(
+                                "Ignoring AI candidate without a valid source line for scan_id=%s",
+                                scan_id,
+                            )
+                            continue
                         cand_key = (
                             candidate.vulnerability_type.strip().lower(),
                             filename,
@@ -166,9 +236,48 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                         if not snippet and 1 <= line_num <= len(source_lines):
                             snippet = source_lines[line_num - 1].strip()[:500]
 
+                        candidate_input = {
+                            "rule_id": candidate.rule_id,
+                            "vulnerability_type": candidate.vulnerability_type,
+                            "severity": candidate.severity,
+                            "file_name": filename,
+                            "line_number": line_num,
+                            "description": candidate.description,
+                            "scanner_source": "llm",
+                            "status": "potential",
+                            "code_snippet": snippet,
+                            "language": language,
+                        }
+                        candidate_analysis = build_rule_based_analysis(
+                            candidate_input,
+                            language,
+                            extract_code_context(source, line_num),
+                        )
+                        verified_cwe = candidate_analysis["cwe_id"]
+                        candidate_rule_id = verified_cwe or "LLM-REVIEW"
+                        candidate_details = candidate.model_dump()
+                        for key in (
+                            "root_cause",
+                            "why_vulnerable",
+                            "attack_scenario",
+                            "exploitation_conditions",
+                            "impact",
+                            "steps_to_fix",
+                            "security_best_practices",
+                            "confidence",
+                        ):
+                            if candidate_details.get(key):
+                                candidate_analysis[key] = candidate_details[key]
+                        candidate_analysis["cwe_id"] = verified_cwe
+                        if candidate.recommendation:
+                            candidate_analysis["recommendation"] = candidate.recommendation
+                        if candidate.secure_code and not candidate_analysis["secure_code"]:
+                            candidate_analysis["secure_code"] = candidate.secure_code
+                            candidate_analysis["secure_code_source"] = "AI-generated; review before use"
+
                         llm_finding = Vulnerability(
                             scan_id=scan.id,
-                            rule_id=candidate.cwe_id or candidate.rule_id or "LLM-REVIEW",
+                            rule_id=candidate_rule_id,
                             vulnerability_type=candidate.vulnerability_type[:100],
                             severity=candidate.severity,
                             file_name=filename,
@@ -182,17 +291,19 @@ def process_scan(scan_id: str, sources: list[dict[str, str]], language: str) -> 
                         db.flush()
                         db.add(Recommendation(
                             vulnerability_id=llm_finding.id,
-                            explanation=candidate.description,
-                            impact=(
-                                "Candidate vulnerability identified by SecureCodeLM; "
-                                "verify exploitability in application context."
-                            ),
+                            explanation=candidate_analysis["explanation"],
+                            impact=candidate_analysis["impact"],
                             secure_recommendation=(
-                                candidate.recommendation
-                                or "Review this code path and apply secure coding controls."
+                                candidate_analysis["recommendation"]
+                                or candidate.recommendation
+                                or "Review the finding in context and apply a secure implementation."
                             ),
-                            corrected_code=candidate.secure_code,
-                            ai_generated=True,
+                            corrected_code=candidate_analysis["secure_code"],
+                            analysis_details=candidate_analysis.get(
+                                "analysis_details",
+                                candidate_analysis,
+                            ),
+                            ai_generated=review.ai_generated,
                         ))
                 except (SecureCodeLMUnavailable, AIResponseValidationError) as exc:
                     logger.warning(

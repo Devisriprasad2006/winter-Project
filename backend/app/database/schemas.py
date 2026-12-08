@@ -71,6 +71,7 @@ class RecommendationResponse(BaseModel):
     impact: str
     secure_recommendation: str
     corrected_code: str | None
+    analysis_details: dict[str, object] | None = None
     ai_generated: bool = False
 
     model_config = {"from_attributes": True}

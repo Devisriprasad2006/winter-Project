@@ -1,17 +1,24 @@
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from backend.app.core.security import get_current_user
 from backend.app.database.connection import get_db
-from backend.app.database.models import Scan, User
+from backend.app.database.models import Scan, User, Vulnerability
+from backend.app.services.ai.security_context import redact_source
 from backend.app.services.report_pdf import generate_security_report
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
 
 def _owned_scan(db: Session, scan_id: str, user: User) -> Scan:
-    scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == user.id))
+    scan = db.scalar(
+        select(Scan)
+        .options(
+            selectinload(Scan.vulnerabilities).selectinload(Vulnerability.recommendation)
+        )
+        .where(Scan.id == scan_id, Scan.user_id == user.id)
+    )
     if scan is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
     return scan
@@ -40,10 +47,24 @@ def report_preview(scan_id: str, db: Session = Depends(get_db), current_user: Us
                 "scanner_source": item.scanner_source,
                 "recommendation": item.recommendation.secure_recommendation if item.recommendation else None,
                 "ai_generated": item.recommendation.ai_generated if item.recommendation else False,
-                "code_snippet": item.code_snippet,
+                "code_snippet": (
+                    redact_source(item.code_snippet, max_chars=500)
+                    if item.code_snippet
+                    else None
+                ),
                 "explanation": item.recommendation.explanation if item.recommendation else None,
                 "impact": item.recommendation.impact if item.recommendation else None,
-                "corrected_code": item.recommendation.corrected_code if item.recommendation else None,
+                "corrected_code": (
+                    redact_source(
+                        item.recommendation.corrected_code,
+                        max_chars=max(len(item.recommendation.corrected_code), 4000),
+                    )
+                    if item.recommendation and item.recommendation.corrected_code
+                    else None
+                ),
+                "analysis_details": item.recommendation.analysis_details if item.recommendation else None,
+                "rule_id": item.rule_id,
+                "status": item.status,
             }
             for item in findings
         ],

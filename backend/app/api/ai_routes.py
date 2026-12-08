@@ -82,9 +82,17 @@ def explain_finding(
         "line_number": finding.line_number,
         "description": finding.description,
         "scanner_source": finding.scanner_source,
+        "status": finding.status,
+        "language": finding.scan.programming_language,
+        "code_snippet": finding.code_snippet,
     }
     try:
-        ai_response = SecureCodeLM(get_settings()).explain_finding(payload, finding.code_snippet or "")
+        source_context = (
+            f"L{finding.line_number}: {finding.code_snippet}"
+            if finding.code_snippet
+            else ""
+        )
+        ai_response = SecureCodeLM(get_settings()).explain_finding(payload, source_context)
     except SecureCodeLMUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except AIResponseValidationError as exc:
@@ -102,6 +110,7 @@ def explain_finding(
             impact=ai_response.impact,
             secure_recommendation=ai_response.recommendation,
             corrected_code=ai_response.secure_code,
+            analysis_details=ai_response.model_dump(),
             ai_generated=True,
         ))
     else:
@@ -109,6 +118,7 @@ def explain_finding(
         finding.recommendation.impact = ai_response.impact
         finding.recommendation.secure_recommendation = ai_response.recommendation
         finding.recommendation.corrected_code = ai_response.secure_code
+        finding.recommendation.analysis_details = ai_response.model_dump()
         finding.recommendation.ai_generated = True
     db.commit()
     return ai_response

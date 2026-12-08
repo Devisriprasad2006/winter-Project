@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 from urllib import request
 from urllib.error import HTTPError, URLError
@@ -64,30 +65,33 @@ class GeminiProvider(AIProvider):
             headers=headers,
             method="POST",
         )
-        try:
-            with request.urlopen(req, timeout=self.timeout) as response:
-                result = json.loads(response.read().decode("utf-8"))
-        except HTTPError as exc:
-            if exc.code in (429, 503):
-                import time
-                time.sleep(1.0)
-                try:
-                    with request.urlopen(req, timeout=self.timeout) as retry_resp:
-                        result = json.loads(retry_resp.read().decode("utf-8"))
-                except HTTPError as retry_exc:
-                    if retry_exc.code == 429:
-                        raise GeminiProviderError("Google AI Studio rate limit or quota exceeded") from retry_exc
-                    raise GeminiProviderError(f"Google AI Studio request failed with HTTP {retry_exc.code}") from retry_exc
-            elif exc.code in (401, 403):
-                raise GeminiProviderError("Google AI Studio rejected the configured API key") from exc
-            elif exc.code == 404:
-                raise GeminiProviderError("Configured Gemini model or endpoint was not found") from exc
-            elif exc.code == 400:
-                raise GeminiProviderError("Google AI Studio rejected the request payload") from exc
-            else:
+        result: dict[str, Any] | None = None
+        for attempt in range(2):
+            try:
+                with request.urlopen(req, timeout=self.timeout) as response:
+                    result = json.loads(response.read().decode("utf-8"))
+                break
+            except HTTPError as exc:
+                if exc.code in (429, 503) and attempt == 0:
+                    time.sleep(0.5)
+                    continue
+                if exc.code in (401, 403):
+                    raise GeminiProviderError("Google AI Studio rejected the configured API key") from exc
+                if exc.code == 404:
+                    raise GeminiProviderError("Configured Gemini model or endpoint was not found") from exc
+                if exc.code == 400:
+                    raise GeminiProviderError("Google AI Studio rejected the request payload") from exc
+                if exc.code == 429:
+                    raise GeminiProviderError("Google AI Studio rate limit or quota exceeded") from exc
                 raise GeminiProviderError(f"Google AI Studio request failed with HTTP {exc.code}") from exc
-        except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-            raise GeminiProviderError("Google AI Studio is unavailable or the response was invalid") from exc
+            except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                if attempt == 0:
+                    time.sleep(0.5)
+                    continue
+                raise GeminiProviderError("Google AI Studio is unavailable or the response was invalid") from exc
+
+        if result is None:
+            raise GeminiProviderError("Google AI Studio returned no response")
 
         try:
             candidates = result["candidates"]
