@@ -6,7 +6,7 @@ if (!import.meta.env.DEV && !apiBaseUrl) {
 }
 
 export const api = axios.create({
-  baseURL: apiBaseUrl || 'http://127.0.0.1:8000',
+  baseURL: import.meta.env.DEV ? '/' : apiBaseUrl,
   timeout: 65_000,
 })
 

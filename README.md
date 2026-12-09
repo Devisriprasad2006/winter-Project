@@ -34,7 +34,7 @@ Copy-Item .env.example .env
 npm ci
 ```
 
-Start both processes:
+Start both processes (the servers listen on all network interfaces):
 
 ```powershell
 .\start-dev.ps1
@@ -44,13 +44,19 @@ Or start separately:
 
 ```powershell
 python -m alembic upgrade head
-python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
-npm run dev
+python -m uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
+npm run dev -- --host 0.0.0.0
 ```
 
-- Frontend: `http://127.0.0.1:5173`
-- Swagger: `http://127.0.0.1:8000/docs`
+- Frontend: `http://127.0.0.1:5173` or the LAN URL printed by the script
+- Swagger: `http://127.0.0.1:8000/docs` or the LAN URL printed by the script
 - Health: `http://127.0.0.1:8000/health`
+
+To open the app from another device on the same LAN, use the `On your LAN` URL printed by
+`start-dev.ps1`. Both devices must be on a network that permits device-to-device connections.
+If Windows Firewall prompts you, allow the development servers on your private network only.
+The frontend proxies API requests to the backend, so the browser does not need a hard-coded
+backend IP address.
 
 Both health endpoints verify database connectivity and return HTTP 503 when the database is
 unavailable; they are readiness checks rather than process-only liveness checks.

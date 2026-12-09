@@ -18,11 +18,26 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host "Starting Secure Code Analyzer..."
-$backend = Start-Process -PassThru -FilePath ".\.venv\Scripts\python.exe" -ArgumentList "-m","uvicorn","backend.app.main:app","--reload","--host","127.0.0.1","--port","8000" -WorkingDirectory $PSScriptRoot -WindowStyle Normal
-$frontend = Start-Process -PassThru -FilePath "npm.cmd" -ArgumentList "run","dev","--","--host","127.0.0.1" -WorkingDirectory $PSScriptRoot -WindowStyle Normal
+$backend = Start-Process -PassThru -FilePath ".\.venv\Scripts\python.exe" -ArgumentList "-m","uvicorn","backend.app.main:app","--reload","--host","0.0.0.0","--port","8000" -WorkingDirectory $PSScriptRoot -WindowStyle Normal
+$frontend = Start-Process -PassThru -FilePath "npm.cmd" -ArgumentList "run","dev","--","--host","0.0.0.0" -WorkingDirectory $PSScriptRoot -WindowStyle Normal
 
-Write-Host "Backend:  http://127.0.0.1:8000/docs"
-Write-Host "Frontend: http://127.0.0.1:5173"
+$lanAddresses = @(
+    Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.NetAdapter.Status -eq "Up" } |
+        ForEach-Object { $_.IPv4Address.IPAddress } |
+        Where-Object { $_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' } |
+        Select-Object -Unique
+)
+
+if ($lanAddresses.Count -gt 0) {
+    foreach ($address in $lanAddresses) {
+        Write-Host "LAN frontend: http://${address}:5173"
+        Write-Host "API docs:    http://${address}:8000/docs"
+    }
+} else {
+    Write-Warning "No private LAN IPv4 address was detected. Use 'ipconfig' to find your PC's IPv4 address."
+}
+Write-Host "Local:       http://127.0.0.1:5173"
 Write-Host "Press Ctrl+C to stop this script. It will close the two child processes."
 try {
     Wait-Process -Id $backend.Id,$frontend.Id
